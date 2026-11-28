@@ -9,6 +9,7 @@
 //
 // 사용: SUPABASE_SERVICE_ROLE_KEY=... node scripts/compressSupabaseGames.mjs            ← 몇 줄 바뀔지만 보여 줌(아무것도 안 바꿈)
 //       SUPABASE_SERVICE_ROLE_KEY=... node scripts/compressSupabaseGames.mjs --apply --limit 5   ← 5줄만 실제로
+//       SUPABASE_SERVICE_ROLE_KEY=... node scripts/compressSupabaseGames.mjs --apply --id r95ngs13   ← 그 판만
 //       SUPABASE_SERVICE_ROLE_KEY=... node scripts/compressSupabaseGames.mjs --apply             ← 전부
 import * as zlib from 'zlib';
 
@@ -18,6 +19,8 @@ const TABLE = process.env.HUMAN_LOG_SUPABASE_TABLE || 'human_game_sessions';
 const APPLY = process.argv.includes('--apply');
 const li = process.argv.indexOf('--limit');
 const LIMIT = li > 0 ? Number(process.argv[li + 1]) : Infinity;
+const ii = process.argv.indexOf('--id');
+const ONLY_ID = ii > 0 ? process.argv[ii + 1] : null; // 특정 판 하나만(확인용)
 if (!KEY) { console.error('❌ SUPABASE_SERVICE_ROLE_KEY 환경변수가 필요합니다.'); process.exit(1); }
 
 const headers = { apikey: KEY, Authorization: `Bearer ${KEY}`, Accept: 'application/json', 'Content-Type': 'application/json' };
@@ -41,7 +44,7 @@ async function main() {
     ids.push(...rows.map(r => r.game_id));
     if (rows.length < 1000) break;
   }
-  const todo = ids.slice(0, LIMIT);
+  const todo = (ONLY_ID ? ids.filter(id => id === ONLY_ID) : ids).slice(0, LIMIT);
   console.log(`압축 안 된 줄 ${ids.length}개${APPLY ? ` → 이번에 ${todo.length}개 옮김` : ' (확인만 — 바꾸려면 --apply)'}`);
   if (!APPLY) return;
 
