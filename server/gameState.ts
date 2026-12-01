@@ -4191,6 +4191,11 @@ const LIVE_TURN_HISTORY_KEEP = 6;
 const liveOn = liveSnapshotEnabled();
 const liveDirty = new Set<string>();
 const liveSaved = new Set<string>();        // 표에 줄이 있는(이 서버가 저장했거나 되살린) 게임
+/** [버그수정 2026-12-01 사용자 제보 "서버가 다시 시작되어 마지막 저장 시점(15:37:24)부터 이어집니다" 메시지가 떴는데 재시작이 아니었음]
+ *  방을 지우면 표의 줄은 다음 저장 주기(30초)에야 지워지는데, 그 사이 누가 그 판으로 재접속·조회하면 '메모리에 없는 판'으로 보고
+ *  저장본에서 되살렸다(11/30 15:39 메인 서버 9qqlwqr3 — 30초 저장 주기의 박자가 앞뒤로 그대로라 프로세스 재시작 아님).
+ *  → 이 서버가 지운 판은 기억해 두고 되살리지 않으며, 줄도 그 자리에서 바로 지운다. */
+const liveRemoved = new Set<string>();
 const liveRestoring = new Map<string, Promise<void>>();
 let liveFlushing: Promise<void> | null = null;
 
@@ -4211,6 +4216,15 @@ type LiveGameSnapshot = {
 function markLiveDirty(game: any) {
 	if (!liveOn || !game?.id || game.replay || game.headless) return;
 	liveDirty.add(game.id);
+}
+
+/** 방을 메모리에서 지울 때(방장 삭제·로비 마지막 사람 퇴장) 부른다 — 표의 줄을 바로 지우고 되살리기를 막는다. */
+function liveForgetGame(gameId: string) {
+	if (!liveOn || !gameId) return;
+	liveRemoved.add(gameId);
+	liveDirty.delete(gameId);
+	liveSaved.delete(gameId);
+	deleteLiveGame(gameId).catch(e => logLive(`삭제 실패 ${gameId}: ${(e as Error)?.message}`, 'error', gameId));
 }
 
 function liveWorthSaving(game: any): boolean {
@@ -4255,6 +4269,7 @@ function flushLiveSnapshots(all = false): Promise<void> {
 				}
 				const state = encodeSnapshot(buildGameSnapshot(game!));
 				await upsertLiveGame(id, state);
+				if (liveRemoved.has(id) || !games.has(id)) { await deleteLiveGame(id); continue; } // 저장하는 사이 방이 지워졌으면 방금 쓴 줄도 지운다
 				liveSaved.add(id);
 			} catch (e) {
 				if (games.has(id)) liveDirty.add(id); // 다음 차례에 다시
@@ -4266,7 +4281,7 @@ function flushLiveSnapshots(all = false): Promise<void> {
 }
 
 function restoreGameFromRow(io: SocketIOServer, row: LiveRow): boolean {
-	if (games.has(row.game_id)) return false;
+	if (games.has(row.game_id) || liveRemoved.has(row.game_id)) return false; // 이 서버가 지운 판은 되살리지 않는다
 	const snap = decodeSnapshot<LiveGameSnapshot>(row.state);
 	const g = snap?.game as ServerGameState;
 	if (!g || g.id !== row.game_id) throw new Error('스냅샷 형식이 맞지 않음');
@@ -4307,7 +4322,7 @@ function restoreGameFromRow(io: SocketIOServer, row: LiveRow): boolean {
 
 /** 재접속·조회 요청이 온 게임을 표에서 불러온다(같은 게임 동시 요청은 한 번만). 실패해도 요청은 그대로 진행(게임 없음 응답). */
 function restoreLiveGameOnDemand(io: SocketIOServer, gameId: string): Promise<void> {
-	if (!liveOn || !gameId || games.has(gameId)) return Promise.resolve();
+	if (!liveOn || !gameId || games.has(gameId) || liveRemoved.has(gameId)) return Promise.resolve();
 	const pending = liveRestoring.get(gameId);
 	if (pending) return pending;
 	const p = (async () => {
@@ -4412,7 +4427,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 		socket.use((packet, next) => {
 			const [event, payload] = packet as [string, { gameId?: string } | undefined];
 			const gid = payload?.gameId;
-			if (!liveOn || !gid || games.has(gid) || !LIVE_RESTORE_EVENTS.has(event)) { next(); return; }
+			if (!liveOn || !gid || games.has(gid) || liveRemoved.has(gid) || !LIVE_RESTORE_EVENTS.has(event)) { next(); return; }
 			restoreLiveGameOnDemand(io, gid).finally(() => next());
 		});
 		socket.use((packet, next) => {
@@ -4758,6 +4773,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 				// 사람이 아무도 안 남으면(봇만 남거나 빈 방) 방 자체를 정리
 				io.to(gameId).emit('game_deleted', { gameId });
 				games.delete(gameId);
+				liveForgetGame(gameId);
 				clearGamePush(gameId);
 				turnHistories.delete(gameId);
 				rollbackCounts.delete(gameId);
@@ -5250,6 +5266,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 			// 버려진 사람 방 정리가 목적 — 클라이언트에서 다른 사람이 있으면 경고 confirm을 띄운다.
 			io.to(gameId).emit('game_deleted', { gameId });
 			games.delete(gameId);
+			liveForgetGame(gameId);
 			clearGamePush(gameId);
 			turnHistories.delete(gameId); // [롤백] 히스토리 메모리 정리
 			rollbackCounts.delete(gameId);
