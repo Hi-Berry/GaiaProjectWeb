@@ -395,6 +395,7 @@ function emitGameUpdatedNow(io: any, game: any) {
 	// MCTS/정책 탐색은 실제 방이 아닌 dummyIo를 사용한다. 네트워크 동기화·계측 상태와 절대 섞지 않는다.
 	if (game?.simulation) return;
 	markLiveDirty(game); // [사용자 2026-11-28] 진행 중 게임 저장 — 바뀐 판만 30초마다 Supabase에 덮어쓴다
+	noteRoomActivity(game); // [사용자 2026-12-04] 버려진 방 자동 정리 — 마지막으로 뭔가 바뀐 시각
 	// [사용자 2026-11-19] 폰 웹 푸시 — 차례·파워 결정 등 '새로 생긴 할 일'을 감지해 보이지 않는 사람에게 알린다
 	try { notePushState(game); } catch { /* 알림 실패가 게임 진행을 막지 않게 */ }
 
@@ -4211,6 +4212,8 @@ type LiveGameSnapshot = {
 	blocks?: string[];
 	kicked?: string[];
 	hist?: TurnHistoryEntry[];
+	/** 그 방에서 마지막으로 뭔가 바뀐 시각(버려진 방 정리 기준). saved_at은 종료 신호 때 전 판을 다시 저장하며 배포 시각으로 덮이므로 따로 담는다. */
+	act?: number;
 };
 
 function markLiveDirty(game: any) {
@@ -4225,6 +4228,57 @@ function liveForgetGame(gameId: string) {
 	liveDirty.delete(gameId);
 	liveSaved.delete(gameId);
 	deleteLiveGame(gameId).catch(e => logLive(`삭제 실패 ${gameId}: ${(e as Error)?.message}`, 'error', gameId));
+}
+
+/* ════════════════════════════════════════════════════════════════════════════
+ * [사용자 2026-12-04 "방 만들고 비번 까먹었다고 하니 그 방을 없앨 방법이 없다"] 버려진 방 자동 정리
+ *  방장 좌석을 잃으면(다른 기기·저장소 비움 + 비번 잊음) 아무도 방을 못 지운다. 예전엔 서버 재시작이 치워 줬지만
+ *  진행 중 게임 저장·복원 뒤로는 재시작해도 살아난다(하루 넘은 저장본만 버림) → 서버가 직접 치운다.
+ *  - 기준: 그 방에서 마지막으로 뭔가 바뀐 시각(화면 갱신 = emitGameUpdatedNow). 저장본에도 담아(act) 재시작 뒤에도 이어 센다
+ *    — saved_at은 종료 신호 때 전 판을 다시 저장하며 배포 시각으로 덮여, 그걸로 세면 배포할 때마다 버려진 방 시계가 0이 된다.
+ *    재시작 때 이미 기준을 넘은 방은 되살리지 않고 줄도 지운다.
+ *  - 로비(시작 전) 6시간, 그 밖(진행 중·끝난 판) 24시간. 좌석 주인 중 누가 지금 접속해 있으면 두지 않고 그대로 둔다.
+ *  - 지우는 방식은 방장 삭제와 같다(저장본 줄 삭제·되살리기 막음). 게임 기록·점수 사이트에는 아무것도 남지 않는다.
+ * ════════════════════════════════════════════════════════════════════════════ */
+const ROOM_IDLE_LOBBY_MS = Number(process.env.ROOM_IDLE_LOBBY_MS || 6 * 60 * 60 * 1000);
+const ROOM_IDLE_GAME_MS = Number(process.env.ROOM_IDLE_GAME_MS || 24 * 60 * 60 * 1000);
+const ROOM_SWEEP_MS = Number(process.env.ROOM_SWEEP_MS || 10 * 60 * 1000); // 테스트에서만 줄인다
+const roomLastActive = new Map<string, number>();
+
+function noteRoomActivity(game: any) {
+	if (!game?.id || game.replay || game.headless || game.simulation) return;
+	roomLastActive.set(game.id, Date.now());
+}
+
+/** 방을 서버에서 완전히 지운다(방장 삭제·로비 마지막 사람 퇴장·버려진 방 정리 공용). 방 안 사람들은 로비로 나간다. */
+function removeGameFromServer(io: SocketIOServer, gameId: string, why: string) {
+	io.to(gameId).emit('game_deleted', { gameId });
+	games.delete(gameId);
+	liveForgetGame(gameId);
+	clearGamePush(gameId);
+	turnHistories.delete(gameId); // [롤백] 히스토리 메모리 정리
+	rollbackCounts.delete(gameId);
+	rollbackUndos.delete(gameId);
+	clearGameMeasurementState(gameId);
+	roomLastActive.delete(gameId);
+	log(`Game ${gameId} deleted (${why})`, 'game', gameId);
+}
+
+function sweepIdleRooms(io: SocketIOServer) {
+	const now = Date.now();
+	const seated = new Set(socketToPlayerMap.values()); // 지금 접속해 있는 좌석
+	for (const [id, game] of Array.from(games.entries())) {
+		const g = game as any;
+		if (!g || g.replay || g.headless || g.simulation) continue; // 리플레이 방은 replay.ts가 따로 치운다
+		const last = roomLastActive.get(id);
+		if (last == null) { roomLastActive.set(id, now); continue; } // 처음 보는 방은 지금부터 센다
+		const limit = g.currentPhase === 'lobby' ? ROOM_IDLE_LOBBY_MS : ROOM_IDLE_GAME_MS;
+		if (now - last < limit) continue;
+		const bots = new Set<string>(g.botPlayerIds || []);
+		if (Object.keys(g.players || {}).some(pid => !bots.has(pid) && seated.has(pid))) continue;
+		const hours = ((now - last) / 3600e3).toFixed(1);
+		removeGameFromServer(io, id, `idle ${hours}h in ${g.currentPhase} — 버려진 방 자동 정리`);
+	}
 }
 
 function liveWorthSaving(game: any): boolean {
@@ -4249,6 +4303,7 @@ function buildGameSnapshot(game: ServerGameState): LiveGameSnapshot {
 		blocks: Array.from(chatBlocks.get(game.id) ?? []),
 		kicked: Array.from(kickedSpectators.get(game.id) ?? []),
 		hist: (turnHistories.get(game.id) ?? []).slice(-LIVE_TURN_HISTORY_KEEP),
+		act: roomLastActive.get(game.id),
 	};
 }
 
@@ -4285,6 +4340,14 @@ function restoreGameFromRow(io: SocketIOServer, row: LiveRow): boolean {
 	const snap = decodeSnapshot<LiveGameSnapshot>(row.state);
 	const g = snap?.game as ServerGameState;
 	if (!g || g.id !== row.game_id) throw new Error('스냅샷 형식이 맞지 않음');
+	// [사용자 2026-12-04] 버려진 방은 되살리지 않는다 — 기준은 마지막 변화 시각(act). act가 없는 옛 저장본은 saved_at으로 센다.
+	const act = Number(snap.act) || Date.parse(row.saved_at) || Date.now();
+	const idleLimit = g.currentPhase === 'lobby' ? ROOM_IDLE_LOBBY_MS : ROOM_IDLE_GAME_MS;
+	if (Date.now() - act > idleLimit) {
+		liveForgetGame(g.id);
+		logLive(`버려진 방이라 되살리지 않음 ${g.id} (${g.currentPhase}, 마지막 변화 ${((Date.now() - act) / 3600e3).toFixed(1)}시간 전)`, 'system', g.id);
+		return false;
+	}
 	// 옛 서버의 봇 루프·생각 중 표시·무진행 감시 시각은 의미 없다 — 그대로 두면 감시 장치가 '20초 무진행'으로 보고
 	//   되살리자마자 봇 차례를 강제로 넘긴다(테스트에서 확인). 차례 시계도 지금부터 다시 잰다.
 	delete (g as any).botCanceled;
@@ -4317,6 +4380,7 @@ function restoreGameFromRow(io: SocketIOServer, row: LiveRow): boolean {
 		text: `🔄 서버가 다시 시작되어 마지막 저장 시점(${at})부터 이어집니다. 그 뒤에 한 행동은 다시 해 주세요.`, ts: Date.now(),
 	} as ChatMsg);
 	executeBotTurnIfNeeded(io, g).catch(err => log(`Bot turn execution error (live restore): ${err}`, 'error', g.id));
+	roomLastActive.set(g.id, act); // 버려진 방 정리는 마지막 변화 시각부터 센다(복원·배포 시각 아님)
 	return true;
 }
 
@@ -4387,6 +4451,8 @@ export function setupGameServer(httpServer: HTTPServer) {
 		});
 		logLive('켜짐');
 	}
+	// [사용자 2026-12-04] 버려진 방 자동 정리 (위 설명)
+	setInterval(() => { try { sweepIdleRooms(io); } catch (e) { log(`버려진 방 정리 실패: ${(e as Error)?.message}`, 'error'); } }, ROOM_SWEEP_MS).unref?.();
 
 	io.on('connection', (socket) => {
 		log(`Player connected: ${socket.id}`, 'socket.io');
@@ -4771,14 +4837,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 			const humans = Object.keys(game.players).filter(id => !bots.has(id));
 			if (humans.length === 0) {
 				// 사람이 아무도 안 남으면(봇만 남거나 빈 방) 방 자체를 정리
-				io.to(gameId).emit('game_deleted', { gameId });
-				games.delete(gameId);
-				liveForgetGame(gameId);
-				clearGamePush(gameId);
-				turnHistories.delete(gameId);
-				rollbackCounts.delete(gameId);
-				clearGameMeasurementState(gameId);
-				log(`Game ${gameId} deleted (last human left lobby)`, 'game', gameId);
+				removeGameFromServer(io, gameId, 'last human left lobby');
 				return;
 			}
 			if (game.hostId === playerId) {
@@ -5264,15 +5323,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 			if (!playerId || game.hostId !== playerId) { callback?.({ error: '방장만 방을 삭제할 수 있습니다.' }); return; }
 			// [사용자 요청 2026-07-31] 사람만 있는 방도 방장이면 종료 가능 (기존: 진행 중 + 사람 2명 이상이면 거부).
 			// 버려진 사람 방 정리가 목적 — 클라이언트에서 다른 사람이 있으면 경고 confirm을 띄운다.
-			io.to(gameId).emit('game_deleted', { gameId });
-			games.delete(gameId);
-			liveForgetGame(gameId);
-			clearGamePush(gameId);
-			turnHistories.delete(gameId); // [롤백] 히스토리 메모리 정리
-			rollbackCounts.delete(gameId);
-			rollbackUndos.delete(gameId);
-			clearGameMeasurementState(gameId);
-			log(`Game ${gameId} deleted by host ${playerId}`, 'game', gameId);
+			removeGameFromServer(io, gameId, `by host ${playerId}`);
 			callback?.({ ok: true });
 		});
 
