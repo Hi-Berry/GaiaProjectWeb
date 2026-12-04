@@ -8904,6 +8904,22 @@ export function executePlaceLostPlanet(io: SocketIOServer, game: ServerGameState
 	return true;
 }
 
+/**
+ * 테라포밍 스텝(3PW·보너스·TF마스 3C 등)을 들고 있을 때 이 칸에 광산을 지으면 안 되는가 — 0스텝 칸(모행성·가이아·
+ * 소행성·트랜스딤·내 성숙 포머 칸)은 스텝을 버리게 되므로 금지. 광산 자체가 보상인 경우(우주선 기술 2TF+광산,
+ * 연방 3TF+무료광산, 무한거리 무료광산)는 예외. executeBuildMine 가드와 두 봇의 후보 생성기가 함께 쓴다.
+ */
+export function pendingStepsForbidMine(game: ServerGameState, playerId: string, tile: HexTile): boolean {
+	const player = game.players[playerId];
+	if (!player || (player.pendingTerraformSteps || 0) <= 0) return false;
+	if (game.pendingSpaceshipFedMine?.playerId === playerId) return false;
+	if (player.nextMineFreeFromShipTech || player.spaceshipFed3TfMineFree || game.pendingShipTechMine?.playerId === playerId) return false;
+	const isPendingGaiaBuild = (player.pendingGaiaformerTiles || []).includes(tile.id);
+	const stepsNeeded = (tile.type === 'gaia' || tile.type === 'transdim' || isPendingGaiaBuild)
+		? 0 : getTerraformStepsForFaction(game, player.faction!, tile.type);
+	return stepsNeeded < 1;
+}
+
 export function executeBuildMine(io: SocketIOServer, game: ServerGameState, playerId: string, tileId: string, useGaiaformer?: boolean): boolean {
 	if (!game) {
 		log(`executeBuildMine failed: Game state is null`, 'error');
@@ -8963,17 +8979,15 @@ export function executeBuildMine(io: SocketIOServer, game: ServerGameState, play
 	//   2TF+무료광산 계열이 기생 가능한 건 '스텝'이 아니라 **광산 자체가 보상**이라 2TF를 안 쓰고 FreeMine만 쓸 수 있어서다
 	//   (3TF+무료광산 연방도 동일). 그 경우는 위 isGrantedFreeMine/isPendingSpaceshipFedMine로 이미 통과한다.
 	//   → 기생을 예외에 추가하면 안 된다(한 번 잘못 넣고 되돌린 이력 있음).
-	const isGrantedFreeMine = !!player.nextMineFreeFromShipTech || !!player.spaceshipFed3TfMineFree
-		|| game.pendingShipTechMine?.playerId === playerId;
-	if ((player.pendingTerraformSteps || 0) > 0 && !isPendingSpaceshipFedMine && !isGrantedFreeMine
-		&& !game.botPlayerIds?.includes(playerId) && !(game as any).simulation) {
-		const stepsNeeded = (tile.type === 'gaia' || tile.type === 'transdim' || isPendingGaiaBuild)
-			? 0 : getTerraformStepsForFaction(game, player.faction!, tile.type);
-		if (stepsNeeded < 1) {
-			debugLog(game, `executeBuildMine rejected: terraform step pending but target ${tileId} (${tile.type}) needs 0 steps`, 'error');
+	// [2026-12-04 사용자 제보] 봇 예외 제거: 신경망 봇이 TF마스 3C로 삽을 산 뒤 소행성에 지어 삽·3C를 버리고 포머만 부쉈다
+	//   ('봇은 이 경로를 악용하지 않음' 가정이 틀림). 이제 봇·시뮬도 같은 규칙 — 대신 두 봇의 후보 생성기가
+	//   같은 판정(pendingStepsForbidMine)으로 미리 걸러 거절→재선택 교착이 생기지 않게 한다.
+	if (pendingStepsForbidMine(game, playerId, tile)) {
+		debugLog(game, `executeBuildMine rejected: terraform step pending but target ${tileId} (${tile.type}) needs 0 steps`, 'error');
+		if (!game.botPlayerIds?.includes(playerId) && !(game as any).simulation) {
 			emitRoomError(io, game, playerId, '테라포밍 스텝을 구매한 상태에서는 1스텝 이상 소모되는 행성에만 광산을 지을 수 있습니다.');
-			return false;
 		}
+		return false;
 	}
 
 	// 0. 전역 광산 개수 제한 체크 (자원 소모 전)

@@ -17,7 +17,7 @@ import { BotLogic } from '../ai/bot';
 import { FederationPlanner } from '../ai/federationPlanner';
 import { StateCloner } from '../ai/stateCloner';
 import { stripHeavy } from './headlessDriver';
-import { ServerGameState, upgradeRejectReason, researchRejectReason, techActionRejectReason, getLegalEclipseAsteroidMineTileIds } from '../gameState';
+import { ServerGameState, pendingStepsForbidMine, upgradeRejectReason, researchRejectReason, techActionRejectReason, getLegalEclipseAsteroidMineTileIds } from '../gameState';
 import { getRange, getDistance, ALL_BONUS_TILES, getTerraformCost, getTerraformStepsForFaction, getGaiaBaseQic, getFederationEntries, SHIP_TECH_TILES } from '@shared/gameConfig';
 import type { ResearchTrack, HexTile } from '@shared/gameConfig';
 
@@ -87,6 +87,9 @@ export function mineMoves(game: ServerGameState, pid: string): BotAction[] {
 		const formedMine = t.hasGaiaformer && (t as any).gaiaformerOwnerId === pid && (p.pendingGaiaformerTiles ?? []).includes(t.id);
 		if (t.hasGaiaformer && !formedMine) continue;
 		if (NON_PLANET.has(t.type) && !formedMine) continue;
+		// [2026-12-04 사용자 제보] 삽(TF마스 3C·3PW·보너스)을 들고 0스텝 칸(소행성·가이아·모행성·내 포머 칸)에 지으면
+		//   삽이 버려진다 — 서버 가드와 같은 판정으로 제외(이 봇이 TF마스 3C 뒤 소행성에 지어 3C·포머를 날렸다).
+		if (pendingStepsForbidMine(game, pid, t as any)) continue;
 		const d = minDist(anchors, t);
 		const rangeQ = Math.max(0, Math.ceil((d - baseRange) / 2));
 		if (rangeQ > qicAvail) continue;
@@ -121,6 +124,7 @@ function mainActionMoves(game: ServerGameState, pid: string): BotAction[] {
 	if (p.faction === 'lantids' && ore >= 1 && cr >= 2) {
 		for (const t of game.map) {
 			if (!t.ownerId || t.ownerId === pid || !t.structure || (t as any).parasiticMine || SHIP_TYPES.has(t.type as string)) continue;
+			if (pendingStepsForbidMine(game, pid, t as any)) continue;
 			if (minDist(anchors, t) > reach) continue;
 			out.push({ type: 'build_mine', params: { tileId: t.id } });
 		}

@@ -53,6 +53,7 @@ import {
     getPlayerPlanetTypesForGeodens,
     emitGameUpdated,
     getFederationRequiredPower,
+    pendingStepsForbidMine,
 } from '../gameState';
 import { FederationPlanner } from './federationPlanner';
 import { log } from '../index';
@@ -4961,7 +4962,8 @@ export class BotLogic {
                 t.ownerId !== playerId &&
                 t.structure !== null &&
                 !t.parasiticMine &&
-                !t.type?.startsWith('ship_')
+                !t.type?.startsWith('ship_') &&
+                !pendingStepsForbidMine(game, playerId, t)
             );
 
             // [flag: lantidsParasiticPI] 사용자 관찰(2026-07-12): 의회 후 기생 0회. 갭 ①의회 +2K(기생당,
@@ -5060,6 +5062,8 @@ export class BotLogic {
 
         let easyEmptyTiles: HexTile[] | undefined;
         for (const tile of candidates) {
+            // [2026-12-04] 삽을 들고 있는데 삽 전용 후보가 없어 이 일반 경로로 온 경우에도 0스텝 칸은 서버가 거절 → 후보 제외
+            if (pendingStepsForbidMine(game, playerId, tile)) { BotLogic.traceMine(tile.id, 'pendingSteps0'); continue; }
             // [flag: asteroidCandOpen] 자원기아 패스: 1O2C가 안 드는 소행성만 후보화(그 외는 서버가 거부할 후보)
             if (resStarved && tile.type !== 'asteroid') { BotLogic.traceMine(tile.id, 4448); continue; }
             const dist = Math.min(...myPlanets.map(p => getDistance(p, tile)));
@@ -5885,7 +5889,9 @@ export class BotLogic {
             (t.type !== 'asteroid' || (!(getPlayerFlag(playerId, 'balTakAsteroidR6Only', true) && player.faction === 'bal_tak' && (game.roundNumber ?? 1) < 6) && (homeType === 'asteroid' || isFree || (getPlayerFlag(playerId, 'asteroidAnyFaction', true) && (getPlayerFlag(playerId, 'asteroidEarly', true) || game.roundNumber >= 5 || !game.map.some(t2 => t2.type === 'transdim' && !t2.structure && !t2.hasGaiaformer)))) && getEffectiveGaiaformers(player) > 0)) &&
             !t.type?.startsWith('ship_') &&
             !(t.hasGaiaformer && (t.gaiaformerOwnerId == null || t.gaiaformerOwnerId !== playerId)) &&
-            !(t.hasGaiaformer && t.gaiaformerOwnerId === playerId && !player.pendingGaiaformerTiles?.includes(t.id))
+            !(t.hasGaiaformer && t.gaiaformerOwnerId === playerId && !player.pendingGaiaformerTiles?.includes(t.id)) &&
+            // [2026-12-04] 서버 가드와 같은 판정: 삽을 들고 0스텝 칸(모행성·가이아·소행성 등)에 지으면 서버가 거절
+            !pendingStepsForbidMine(game, playerId, t)
         );
 
         const scored: { action: BotAction, score: number, nq?: number, cov?: number }[] = [];
