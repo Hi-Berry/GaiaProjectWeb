@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import { FACTIONS, getFederationEntries, type GaiaGameState, type PlayerState } from '@shared/gameConfig';
+import { MISSION_ARCHITECT, missionArchitectWinner } from '@shared/missionArchitect';
 import { log } from './index';
 import { recordDecisionFeatures } from './ai/valueData';
 
@@ -743,9 +744,14 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
   }
   // 우주선 Nav+1 기술을 쓴 사람(no-navigation-win용)
   const usedShipNav = new Set((game.gameLog ?? []).filter((e) => !e.rolledBack && e.action === 'Ship Tech: Nav+1').map((e) => e.playerId));
+  const architect = missionArchitectWinner(game);
   for (const [pid, p] of Object.entries(game.players ?? {})) {
     if ((p.score ?? 0) !== top || !p.name) continue;
     const note = `${FACTION_KO[String(p.faction)] ?? String(p.faction ?? '')} ${p.score ?? 0}점 1위`;
+    if (architect?.playerId === pid) {
+      out.push({ badge_id: MISSION_ARCHITECT.id, badge_name: MISSION_ARCHITECT.name, player: p.name,
+        note: `라운드 미션 ${architect.total}점 · ${note}`, date });
+    }
     for (const r of BADGE_RULES) {
       try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid) } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
     }
