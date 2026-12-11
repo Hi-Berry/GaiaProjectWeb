@@ -39,6 +39,9 @@ export const BADGES = [
   { ...MISSION_ARCHITECT, test: (g, pid) => missionArchitectWinner(g)?.playerId === pid },
   // [사용자 2026-12-11] 50턴 이하로 1위(사람 4인·친선전 제외). 턴 세기는 shared/turnCount.ts — 서버와 같은 판정.
   { id: MINIMALIST.id, name: MINIMALIST.name, test: (g, pid) => minimalistWinners(g).some((m) => m.playerId === pid) },
+  // [사용자 2026-12-11] 고급 기술 타일 + 일반 '가이아 광산마다 3VP'·'즉시 7VP' 득점 합 80점 이상 1위. 서버 TILE_MASTER와 같은 조건.
+  { id: 'tech-tile-80-win', name: '타일 장인 (고급 타일+가3·7점 타일 80점 이상 승리)',
+    test: (g, pid, p, won) => won && (p.scoreBreakdown?.techTiles ?? []).filter((t) => /^(adv-|tech-gaia-3vp$|tech-imm-7vp$)/.test(t.tileId ?? '')).reduce((s, t) => s + (Number(t.vp) || 0), 0) >= 80 },
   { id: 'win-free-mine-fed', name: '무한거리 광산 연방 먹고 승리', test: (g, pid, p, won) => won && fedIds(p).includes('ship-fed-mine-free') },
   { id: 'win-4-artifacts', name: '계란(인공물) 4개 먹고 승리', test: (g, pid, p, won) => won && artifactCount(g, pid) >= 4 },
   { id: 'win-no-ship', name: '우주선 안 들어가고 승리', test: (g, pid, p, won) => won && shipEntries(p) === 0 },

@@ -717,6 +717,9 @@ export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { 
   { id: 'no-power-action-win', name: '공용 칸 사절 (보드 파워 액션 없이 승리)',
     test: (p) => p.boardPowerActions === 0 },
 ];
+/** 타일 장인 — scripts/badgeHolders.mjs와 같은 조건 */
+export const TILE_MASTER = { id: 'tech-tile-80-win', name: '타일 장인', minVp: 80 };
+export const TILE_MASTER_TILES = /^(adv-|tech-gaia-3vp$|tech-imm-7vp$)/;
 /** 턴으로 치지 않는 로그(1라 첫 행동 판정에서 건너뜀) — scripts/badgeHolders.mjs와 같은 목록 */
 const NON_TURN_LOG_ACTIONS = new Set(['Free Actions', 'Power Burn', 'Selected Bonus', 'Income Order', 'Round Start', 'Undo Free Action', 'Received Power', 'Tinkeroid: Round Special']);
 /** 일반 기술 타일 9종 id (shared ALL_TECH_TILES 중 tech-*; adv-/ship-tech- 제외) */
@@ -768,6 +771,10 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
   }
   const architect = missionArchitectWinner(game);
   const minimalist = new Map(minimalistWinners(game).map((m) => [m.playerId, m.turns]));
+  // [사용자 2026-12-11] 타일 장인: 고급 기술 타일 + 일반 '가이아 광산마다 3VP'·'즉시 7VP' 타일 득점 합(scoreBreakdown.techTiles) 80점 이상 1위.
+  //   실측(사람 4인 완주): 13회·9명 — 고급 타일만 80점은 4회라 너무 드물어 두 일반 점수 타일을 더했다.
+  const tileVp = (p: PlayerState) => ((((p.scoreBreakdown as any)?.techTiles ?? []) as { tileId?: string; vp?: number }[])
+    .filter((t) => TILE_MASTER_TILES.test(t.tileId ?? '')).reduce((s, t) => s + (Number(t.vp) || 0), 0));
   for (const [pid, p] of Object.entries(game.players ?? {})) {
     if ((p.score ?? 0) !== top || !p.name) continue;
     const note = `${FACTION_KO[String(p.faction)] ?? String(p.faction ?? '')} ${p.score ?? 0}점 1위`;
@@ -778,6 +785,10 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
     if (minimalist.has(pid)) {
       out.push({ badge_id: MINIMALIST.id, badge_name: MINIMALIST.name, player: p.name,
         note: `${minimalist.get(pid)}턴 · ${note}`, date });
+    }
+    const tv = tileVp(p);
+    if (tv >= TILE_MASTER.minVp) {
+      out.push({ badge_id: TILE_MASTER.id, badge_name: TILE_MASTER.name, player: p.name, note: `기술 타일 ${tv}점 · ${note}`, date });
     }
     for (const r of BADGE_RULES) {
       try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid), roundOneFormers: roundOneFormers[pid] ?? 0, boardPowerActions: boardPowerActions[pid] } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
