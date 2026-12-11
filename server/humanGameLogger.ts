@@ -652,7 +652,7 @@ const FACTION_KO: Record<string, string> = {
  * badge_id 는 기록 사이트 badges.json 의 custom_badges[].id 와 같아야 한다(다르면 사이트가 unknown 으로 돌려주고 무시).
  * 판정은 scripts/badgeHolders.mjs(과거 로그 기준)와 같은 조건. "승리" = 최고점(동점 포함).
  */
-export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { artifacts?: string[]; gaiaPlanets?: number; homePlanets?: number; firstRoundOneAction?: { action: string; details?: string }; usedShipNav?: boolean; roundOneFormers?: number }) => boolean }[] = [
+export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { artifacts?: string[]; gaiaPlanets?: number; homePlanets?: number; firstRoundOneAction?: { action: string; details?: string }; usedShipNav?: boolean; roundOneFormers?: number; boardPowerActions?: number }) => boolean }[] = [
   { id: 'federation14-win', name: '무한거리 광산 연방 먹고 승리',
     test: (p) => getFederationEntries(p).some((f) => f.rewardId === 'ship-fed-mine-free') },
   { id: 'artifact4-win', name: '계란(인공물) 4개 먹고 승리',
@@ -710,6 +710,11 @@ export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { 
   //   실측(사람 4인 완주, 10/28): 1라 포머 안 쓴 테란 40판 중 1위 4회 — 승률 10%(쓴 판 21%).
   { id: 'terran-r1-no-former-win', name: '테란 포머 보존 (1라운드 포머 없이 테란 승리)',
     test: (p) => p.faction === 'terran' && p.roundOneFormers === 0 },
+  // [사용자 2026-12-11] 연구 보드 공용 파워 액션 칸(지식 3·2, 테라포밍 2·1, 크레딧 7, 광석 2, 파워 토큰 2)을 한 번도 안 쓰고 승리.
+  //   기록 'Power Action' 하나로 셈(롤백분 제외). 우주선 액션·기술 타일/부스터 액션·프리 액션 파워 환전은 무관.
+  //   로그가 없으면(undefined) 주지 않는다. 실측(사람 4인 완주): 7회·5명 — 시리×2·하이×2·란란·쑥부인·지수홍.
+  { id: 'no-power-action-win', name: '공용 칸 사절 (보드 파워 액션 없이 승리)',
+    test: (p) => p.boardPowerActions === 0 },
 ];
 /** 턴으로 치지 않는 로그(1라 첫 행동 판정에서 건너뜀) — scripts/badgeHolders.mjs와 같은 목록 */
 const NON_TURN_LOG_ACTIONS = new Set(['Free Actions', 'Power Burn', 'Selected Bonus', 'Income Order', 'Round Start', 'Undo Free Action', 'Received Power', 'Tinkeroid: Round Special']);
@@ -754,6 +759,12 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
   for (const e of (game.gameLog ?? [])) {
     if (e.round === 1 && !e.rolledBack && e.action === 'Placed Gaiaformer') roundOneFormers[e.playerId] = (roundOneFormers[e.playerId] ?? 0) + 1;
   }
+  // 보드 파워 액션 사용 횟수(no-power-action-win용) — 1라운드 이후 기록이 있는 사람만 0으로 시작(로그 없는 판 오부여 방지)
+  const boardPowerActions: Record<string, number> = {};
+  for (const e of (game.gameLog ?? [])) {
+    if (e.rolledBack || !((e.round ?? 0) >= 1)) continue;
+    boardPowerActions[e.playerId] = (boardPowerActions[e.playerId] ?? 0) + (e.action === 'Power Action' ? 1 : 0);
+  }
   const architect = missionArchitectWinner(game);
   for (const [pid, p] of Object.entries(game.players ?? {})) {
     if ((p.score ?? 0) !== top || !p.name) continue;
@@ -763,7 +774,7 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
         note: `라운드 미션 ${architect.total}점 · ${note}`, date });
     }
     for (const r of BADGE_RULES) {
-      try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid), roundOneFormers: roundOneFormers[pid] ?? 0 } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
+      try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid), roundOneFormers: roundOneFormers[pid] ?? 0, boardPowerActions: boardPowerActions[pid] } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
     }
   }
   return out;

@@ -71,6 +71,10 @@ export const BADGES = [
   { id: 'terran-r1-no-former-win', name: '테란 포머 보존 (1라운드 포머 없이 테란 승리)',
     test: (g, pid, p, won) => won && p.faction === 'terran'
       && !(g.gameLog ?? []).some((e) => e.playerId === pid && e.round === 1 && !e.rolledBack && e.action === 'Placed Gaiaformer') },
+  // [사용자 2026-12-11] 연구 보드 공용 파워 액션 칸('Power Action')을 한 번도 안 쓰고 1위. 서버 BADGE_RULES와 같은 id.
+  { id: 'no-power-action-win', name: '공용 칸 사절 (보드 파워 액션 없이 승리)',
+    test: (g, pid, p, won) => { const mine = (g.gameLog ?? []).filter((e) => e.playerId === pid && !e.rolledBack && e.round >= 1);
+      return won && mine.length > 0 && !mine.some((e) => e.action === 'Power Action'); } },
 ];
 
 /** 게임이 끝난 날짜(KST) — 파일명 날짜는 UTC라 한국 시간 새벽 0~9시에 끝난 판이 전날로 찍힌다. 서버 자동 부여(computeBadgeAwards)도 종료 시각 KST. */
