@@ -5,6 +5,7 @@ import { loadGames, canon, gameRanks } from '../stats-site/lib/common.mjs';
 import { FACTION_KO } from '../stats-site/lib/factions.mjs';
 import { FACTIONS } from '../shared/gameConfig.ts';
 import { MISSION_ARCHITECT, missionArchitectWinner } from '../shared/missionArchitect.ts';
+import { MINIMALIST, minimalistWinners } from '../shared/turnCount.ts';
 
 const fedIds = (p) => (p.federations ?? []).map((f) => (typeof f === 'string' ? f : f.rewardId));
 /** 한 판에서 그 사람이 집은 인공물 수 — gameLog의 art-* tileId로 셈(연방 혜택 인공물은 ship-fed-* 줄이 따라붙어 중복되므로 art-만) */
@@ -36,6 +37,8 @@ const gaiaPlanets = (g, pid) => (g.map ?? []).filter((t) => t.ownerId === pid &&
 /** 뱃지 정의: id, 이름, 조건(g, pid, p, won) → boolean.  won = 그 판 1위(동점 포함) */
 export const BADGES = [
   { ...MISSION_ARCHITECT, test: (g, pid) => missionArchitectWinner(g)?.playerId === pid },
+  // [사용자 2026-12-11] 50턴 이하로 1위(사람 4인·친선전 제외). 턴 세기는 shared/turnCount.ts — 서버와 같은 판정.
+  { id: MINIMALIST.id, name: MINIMALIST.name, test: (g, pid) => minimalistWinners(g).some((m) => m.playerId === pid) },
   { id: 'win-free-mine-fed', name: '무한거리 광산 연방 먹고 승리', test: (g, pid, p, won) => won && fedIds(p).includes('ship-fed-mine-free') },
   { id: 'win-4-artifacts', name: '계란(인공물) 4개 먹고 승리', test: (g, pid, p, won) => won && artifactCount(g, pid) >= 4 },
   { id: 'win-no-ship', name: '우주선 안 들어가고 승리', test: (g, pid, p, won) => won && shipEntries(p) === 0 },

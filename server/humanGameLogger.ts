@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { FACTIONS, getFederationEntries, type GaiaGameState, type PlayerState } from '@shared/gameConfig';
 import { MISSION_ARCHITECT, missionArchitectWinner } from '@shared/missionArchitect';
+import { MINIMALIST, minimalistWinners } from '@shared/turnCount';
 import { log } from './index';
 import { recordDecisionFeatures } from './ai/valueData';
 
@@ -766,12 +767,17 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
     boardPowerActions[e.playerId] = (boardPowerActions[e.playerId] ?? 0) + (e.action === 'Power Action' ? 1 : 0);
   }
   const architect = missionArchitectWinner(game);
+  const minimalist = new Map(minimalistWinners(game).map((m) => [m.playerId, m.turns]));
   for (const [pid, p] of Object.entries(game.players ?? {})) {
     if ((p.score ?? 0) !== top || !p.name) continue;
     const note = `${FACTION_KO[String(p.faction)] ?? String(p.faction ?? '')} ${p.score ?? 0}점 1위`;
     if (architect?.playerId === pid) {
       out.push({ badge_id: MISSION_ARCHITECT.id, badge_name: MISSION_ARCHITECT.name, player: p.name,
         note: `라운드 미션 ${architect.total}점 · ${note}`, date });
+    }
+    if (minimalist.has(pid)) {
+      out.push({ badge_id: MINIMALIST.id, badge_name: MINIMALIST.name, player: p.name,
+        note: `${minimalist.get(pid)}턴 · ${note}`, date });
     }
     for (const r of BADGE_RULES) {
       try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid), roundOneFormers: roundOneFormers[pid] ?? 0, boardPowerActions: boardPowerActions[pid] } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
