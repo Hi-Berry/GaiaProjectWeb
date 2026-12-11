@@ -652,7 +652,7 @@ const FACTION_KO: Record<string, string> = {
  * badge_id 는 기록 사이트 badges.json 의 custom_badges[].id 와 같아야 한다(다르면 사이트가 unknown 으로 돌려주고 무시).
  * 판정은 scripts/badgeHolders.mjs(과거 로그 기준)와 같은 조건. "승리" = 최고점(동점 포함).
  */
-export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { artifacts?: string[]; gaiaPlanets?: number; homePlanets?: number; firstRoundOneAction?: { action: string; details?: string }; usedShipNav?: boolean }) => boolean }[] = [
+export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { artifacts?: string[]; gaiaPlanets?: number; homePlanets?: number; firstRoundOneAction?: { action: string; details?: string }; usedShipNav?: boolean; roundOneFormers?: number }) => boolean }[] = [
   { id: 'federation14-win', name: '무한거리 광산 연방 먹고 승리',
     test: (p) => getFederationEntries(p).some((f) => f.rewardId === 'ship-fed-mine-free') },
   { id: 'artifact4-win', name: '계란(인공물) 4개 먹고 승리',
@@ -705,6 +705,11 @@ export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { 
   { id: 'no-navigation-win', name: '항법 없이 승리 (항법 한 칸·우주선 Nav+1 없이, 하이브 제외)',
     test: (p) => p.faction !== 'ivits' && !p.usedShipNav
       && (p.research?.navigation ?? 0) === (FACTIONS.find((f) => f.id === p.faction)?.startingTech?.navigation ?? 0) },
+  // [사용자 2026-12-11] 테란으로 1라운드에 포머를 하나도 안 놓고(가이아 프로젝트 없이) 승리.
+  //   포머 설치는 파워 액션·부스터·TF Mars 경유 모두 'Placed Gaiaformer' 로그 하나로 남는다(롤백분 제외).
+  //   실측(사람 4인 완주, 10/28): 1라 포머 안 쓴 테란 40판 중 1위 4회 — 승률 10%(쓴 판 21%).
+  { id: 'terran-r1-no-former-win', name: '테란 포머 보존 (1라운드 포머 없이 테란 승리)',
+    test: (p) => p.faction === 'terran' && p.roundOneFormers === 0 },
 ];
 /** 턴으로 치지 않는 로그(1라 첫 행동 판정에서 건너뜀) — scripts/badgeHolders.mjs와 같은 목록 */
 const NON_TURN_LOG_ACTIONS = new Set(['Free Actions', 'Power Burn', 'Selected Bonus', 'Income Order', 'Round Start', 'Undo Free Action', 'Received Power', 'Tinkeroid: Round Special']);
@@ -744,6 +749,11 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
   }
   // 우주선 Nav+1 기술을 쓴 사람(no-navigation-win용)
   const usedShipNav = new Set((game.gameLog ?? []).filter((e) => !e.rolledBack && e.action === 'Ship Tech: Nav+1').map((e) => e.playerId));
+  // 1라운드에 놓은 포머 수(terran-r1-no-former-win용) — 롤백된 기록 제외
+  const roundOneFormers: Record<string, number> = {};
+  for (const e of (game.gameLog ?? [])) {
+    if (e.round === 1 && !e.rolledBack && e.action === 'Placed Gaiaformer') roundOneFormers[e.playerId] = (roundOneFormers[e.playerId] ?? 0) + 1;
+  }
   const architect = missionArchitectWinner(game);
   for (const [pid, p] of Object.entries(game.players ?? {})) {
     if ((p.score ?? 0) !== top || !p.name) continue;
@@ -753,7 +763,7 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
         note: `라운드 미션 ${architect.total}점 · ${note}`, date });
     }
     for (const r of BADGE_RULES) {
-      try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid) } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
+      try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid), roundOneFormers: roundOneFormers[pid] ?? 0 } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
     }
   }
   return out;

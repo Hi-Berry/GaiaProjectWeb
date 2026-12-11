@@ -67,6 +67,10 @@ export const BADGES = [
   { id: 'no-navigation-win', name: '항법 없이 승리 (항법 한 칸·우주선 Nav+1 없이, 하이브 제외)',
     test: (g, pid, p, won) => won && p.faction !== 'ivits' && (p.research?.navigation ?? 0) === START_NAV[p.faction]
       && !(g.gameLog ?? []).some((e) => e.playerId === pid && !e.rolledBack && e.action === 'Ship Tech: Nav+1') },
+  // [사용자 2026-12-11] 테란으로 1라운드에 포머를 하나도 안 놓고 1위. 서버 BADGE_RULES와 같은 id.
+  { id: 'terran-r1-no-former-win', name: '테란 포머 보존 (1라운드 포머 없이 테란 승리)',
+    test: (g, pid, p, won) => won && p.faction === 'terran'
+      && !(g.gameLog ?? []).some((e) => e.playerId === pid && e.round === 1 && !e.rolledBack && e.action === 'Placed Gaiaformer') },
 ];
 
 /** 게임이 끝난 날짜(KST) — 파일명 날짜는 UTC라 한국 시간 새벽 0~9시에 끝난 판이 전날로 찍힌다. 서버 자동 부여(computeBadgeAwards)도 종료 시각 KST. */
