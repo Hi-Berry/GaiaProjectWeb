@@ -653,7 +653,7 @@ const FACTION_KO: Record<string, string> = {
  * badge_id 는 기록 사이트 badges.json 의 custom_badges[].id 와 같아야 한다(다르면 사이트가 unknown 으로 돌려주고 무시).
  * 판정은 scripts/badgeHolders.mjs(과거 로그 기준)와 같은 조건. "승리" = 최고점(동점 포함).
  */
-export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { artifacts?: string[]; gaiaPlanets?: number; homePlanets?: number; firstRoundOneAction?: { action: string; details?: string }; usedShipNav?: boolean; roundOneFormers?: number; boardPowerActions?: number }) => boolean }[] = [
+export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { artifacts?: string[]; gaiaPlanets?: number; homePlanets?: number; firstRoundOneAction?: { action: string; details?: string }; usedShipNav?: boolean; roundOneFormers?: number; boardPowerActions?: number; qicActions?: number }) => boolean }[] = [
   { id: 'federation14-win', name: '무한거리 광산 연방 먹고 승리',
     test: (p) => getFederationEntries(p).some((f) => f.rewardId === 'ship-fed-mine-free') },
   { id: 'artifact4-win', name: '계란(인공물) 4개 먹고 승리',
@@ -716,7 +716,14 @@ export const BADGE_RULES: { id: string; name: string; test: (p: PlayerState & { 
   //   로그가 없으면(undefined) 주지 않는다. 실측(사람 4인 완주): 7회·5명 — 시리×2·하이×2·란란·쑥부인·지수홍.
   { id: 'no-power-action-win', name: '공용 칸 사절 (보드 파워 액션 없이 승리)',
     test: (p) => p.boardPowerActions === 0 },
+  // [사용자 2026-12-11] 정큐 액션 4칸(우주선마다 첫 칸 1개: 리벨리온 기술 타일 3Q·트왈라잇 연방 재수령 3Q·TF마스 타일 수+2VP 2Q·이클립스 행성 유형+2VP 2Q)을
+  //   한 번도 안 쓰고 승리. 글린은 정큐가 광석으로 바뀌어 쉬우므로 제외. 인공물 경유 연방 재수령은 정큐 액션 아님.
+  //   로그가 없으면(undefined) 주지 않는다. 실측(사람 4인 완주): 0회 쓴 판 승률 12%(5회+ 33%), 글린 제외 14회.
+  { id: 'no-qic-action-win', name: '정큐 무소유 (정큐 액션 없이 승리, 글린 제외)',
+    test: (p) => p.faction !== 'gleens' && p.qicActions === 0 },
 ];
+/** 정큐 액션 로그 — scripts/badgeHolders.mjs QIC_ACTION_LOGS와 같은 목록 */
+export const QIC_ACTION_LOGS = new Set(['Rebellion: Gain tech tile', 'TF Mars: Tech tiles + 2 VP', 'Eclipse: Planet types + 2 VP', 'Twilight: Spaceship Fed', 'Twilight: Federation benefit']);
 /** 타일 장인 — scripts/badgeHolders.mjs와 같은 조건 */
 export const TILE_MASTER = { id: 'tech-tile-80-win', name: '타일 장인', minVp: 80 };
 export const TILE_MASTER_TILES = /^(adv-|tech-gaia-3vp$|tech-imm-7vp$)/;
@@ -769,6 +776,12 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
     if (e.rolledBack || !((e.round ?? 0) >= 1)) continue;
     boardPowerActions[e.playerId] = (boardPowerActions[e.playerId] ?? 0) + (e.action === 'Power Action' ? 1 : 0);
   }
+  // 정큐 액션 횟수(no-qic-action-win용) — 1라운드 이후 기록이 있는 사람만 0으로 시작(로그 없는 판 오부여 방지)
+  const qicActions: Record<string, number> = {};
+  for (const e of (game.gameLog ?? [])) {
+    if (e.rolledBack || !((e.round ?? 0) >= 1)) continue;
+    qicActions[e.playerId] = (qicActions[e.playerId] ?? 0) + (QIC_ACTION_LOGS.has(e.action) ? 1 : 0);
+  }
   const architect = missionArchitectWinner(game);
   const minimalist = new Map(minimalistWinners(game).map((m) => [m.playerId, m.turns]));
   // [사용자 2026-12-11] 타일 장인: 고급 기술 타일 + 일반 '가이아 광산마다 3VP'·'즉시 7VP' 타일 득점 합(scoreBreakdown.techTiles) 80점 이상 1위.
@@ -791,7 +804,7 @@ export function computeBadgeAwards(game: GaiaGameState): { badge_id: string; pla
       out.push({ badge_id: TILE_MASTER.id, badge_name: TILE_MASTER.name, player: p.name, note: `기술 타일 ${tv}점 · ${note}`, date });
     }
     for (const r of BADGE_RULES) {
-      try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid), roundOneFormers: roundOneFormers[pid] ?? 0, boardPowerActions: boardPowerActions[pid] } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
+      try { if (r.test({ ...p, gaiaPlanets: gaiaPlanets[pid] ?? 0, homePlanets: homePlanets[pid], firstRoundOneAction: firstRoundOneAction[pid], usedShipNav: usedShipNav.has(pid), roundOneFormers: roundOneFormers[pid] ?? 0, boardPowerActions: boardPowerActions[pid], qicActions: qicActions[pid] } as any)) out.push({ badge_id: r.id, player: p.name, badge_name: r.name, note, date }); } catch { /* 규칙 하나가 깨져도 제출은 계속 */ }
     }
   }
   return out;

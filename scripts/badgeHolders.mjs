@@ -7,6 +7,8 @@ import { FACTIONS } from '../shared/gameConfig.ts';
 import { MISSION_ARCHITECT, missionArchitectWinner } from '../shared/missionArchitect.ts';
 import { MINIMALIST, minimalistWinners } from '../shared/turnCount.ts';
 
+/** 정큐 액션 로그 — 서버 humanGameLogger QIC_ACTION_LOGS와 같은 목록 */
+const QIC_ACTION_LOGS = new Set(['Rebellion: Gain tech tile', 'TF Mars: Tech tiles + 2 VP', 'Eclipse: Planet types + 2 VP', 'Twilight: Spaceship Fed', 'Twilight: Federation benefit']);
 const fedIds = (p) => (p.federations ?? []).map((f) => (typeof f === 'string' ? f : f.rewardId));
 /** 한 판에서 그 사람이 집은 인공물 수 — gameLog의 art-* tileId로 셈(연방 혜택 인공물은 ship-fed-* 줄이 따라붙어 중복되므로 art-만) */
 const artifactCount = (g, pid) => new Set((g.gameLog ?? []).filter((e) => e.playerId === pid && /^Artifact/.test(e.action ?? '') && /^art-/.test(e.tileId ?? '')).map((e) => `${e.tileId}@${e.timestamp}`)).size;
@@ -81,6 +83,10 @@ export const BADGES = [
   { id: 'no-power-action-win', name: '공용 칸 사절 (보드 파워 액션 없이 승리)',
     test: (g, pid, p, won) => { const mine = (g.gameLog ?? []).filter((e) => e.playerId === pid && !e.rolledBack && e.round >= 1);
       return won && mine.length > 0 && !mine.some((e) => e.action === 'Power Action'); } },
+  // [사용자 2026-12-11] 정큐 액션 4칸(우주선마다 첫 칸, 2Q·3Q 모두)을 한 번도 안 쓰고 1위, 글린 제외. 서버 BADGE_RULES·QIC_ACTION_LOGS와 같은 조건.
+  { id: 'no-qic-action-win', name: '정큐 무소유 (정큐 액션 없이 승리, 글린 제외)',
+    test: (g, pid, p, won) => { const mine = (g.gameLog ?? []).filter((e) => e.playerId === pid && !e.rolledBack && e.round >= 1);
+      return won && p.faction !== 'gleens' && mine.length > 0 && !mine.some((e) => QIC_ACTION_LOGS.has(e.action)); } },
 ];
 
 /** 게임이 끝난 날짜(KST) — 파일명 날짜는 UTC라 한국 시간 새벽 0~9시에 끝난 판이 전날로 찍힌다. 서버 자동 부여(computeBadgeAwards)도 종료 시각 KST. */
