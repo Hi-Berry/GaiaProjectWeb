@@ -157,6 +157,51 @@ app.use((req, res, next) => {
   app.get("/api/status/notice", statusNoticeHandler);
   app.post("/api/status/notice", statusNoticeHandler);
 
+  // [사용자 2026-12-16] 서버 현황 페이지(Netlify)에서 관리자 비번으로 방 삭제 — 방 만들고 비번을 잊어 방장도 못 지우는 방 정리용.
+  //   비번은 위 안내 지정과 같은 STATUS_ADMIN_TOKEN(미설정 시 '0011'). 현황 페이지가 다른 도메인에서 부르므로 CORS를 연다 —
+  //   비번이 보호 장치이고, 4자리 대입을 막으려고 틀린 비번은 접속 주소당 10분에 5번, 서버 전체 10분에 20번까지만 받는다.
+  const { adminDeleteRoom } = await import("./gameState");
+  const delFails = new Map<string, number[]>();
+  let delFailsAll: number[] = [];
+  const DEL_WINDOW = 10 * 60 * 1000;
+  const clientKey = (req: Request) => {
+    // 프록시(Caddy·Render)가 맨 뒤에 붙인 값이 실제 접속 주소 — 맨 앞은 클라이언트가 지어낼 수 있다
+    const xff = String(req.headers['x-forwarded-for'] || '').split(',').map(s => s.trim()).filter(Boolean);
+    return xff[xff.length - 1] || req.socket.remoteAddress || '?';
+  };
+  const corsDel = (res: Response) => {
+    res.set("Access-Control-Allow-Origin", "*");
+    res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+    res.set("Access-Control-Allow-Headers", "Content-Type");
+    res.set("Cache-Control", "no-store");
+  };
+  app.options("/api/status/delete-room", (_req, res) => { corsDel(res); res.sendStatus(204); });
+  app.post("/api/status/delete-room", (req, res) => {
+    corsDel(res);
+    const now = Date.now();
+    const key = clientKey(req);
+    const mine = (delFails.get(key) || []).filter(t => now - t < DEL_WINDOW);
+    delFailsAll = delFailsAll.filter(t => now - t < DEL_WINDOW);
+    if (mine.length >= 5 || delFailsAll.length >= 20) {
+      res.status(429).json({ ok: false, error: '비밀번호를 너무 많이 틀렸습니다. 10분 뒤에 다시 시도하세요.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const expected = process.env.STATUS_ADMIN_TOKEN?.trim() || '0011';
+    const password = typeof body.password === 'string' ? body.password.trim() : '';
+    if (password !== expected) {
+      mine.push(now); delFails.set(key, mine); delFailsAll.push(now);
+      log(`[STATUS-DELETE] 비번 틀림 (${key})`, 'express');
+      res.status(403).json({ ok: false, error: '관리자 비밀번호가 틀렸습니다.' });
+      return;
+    }
+    const gameId = typeof body.gameId === 'string' ? body.gameId.trim() : '';
+    if (!gameId) { res.status(400).json({ ok: false, error: '방 번호가 없습니다.' }); return; }
+    const r = adminDeleteRoom(gameId);
+    if (!r.ok) { res.status(404).json(r); return; }
+    res.json({ ok: true, gameId });
+  });
+
   // [사용자 2026-11-06] 끝난 게임 리플레이 기록 제공
   const { registerReplayRoutes } = await import("./replay");
   registerReplayRoutes(app);

@@ -57,6 +57,9 @@
   .chip{font-size:.75rem;background:#1e2638;border-radius:6px;padding:.1rem .45rem;color:#cbd5e1}
   .chip.empty{background:none;border:1px dashed #ffffff22;color:#64748b}
   .none{color:#64748b;font-size:.85rem;text-align:center;padding:.8rem}
+  /* [사용자 2026-12-16] 관리자 방 삭제 — 눈에 덜 띄게 */
+  button.btn.del{background:none;border:1px solid #ef444455;color:#fca5a5;padding:.35rem .5rem}
+  button.btn.del:hover{background:#ef444422}
   @media (max-width:480px){.room{flex-direction:column;align-items:stretch}.room .acts{justify-content:flex-end}}
 </style>
 </head>
@@ -293,7 +296,8 @@ function renderRooms(list){
       + (lobby ? Array.from({length:Math.max(0,r.maxPlayers-r.players.length)}).map(()=>'<span class="chip empty">빈 자리</span>').join('') : '');
     const acts = (lobby && !full ? `<button class="btn sm" onclick="goTo(last[${i}],'join','${esc(r.id)}')">참가</button>` : '')
       + (!lobby ? `<button class="btn sm" onclick="rejoin(${i},'${esc(r.id)}')" title="이 기기에 내 자리가 있으면 바로, 없으면 위 이름·비밀번호로 내 자리에 복귀합니다">이어하기</button>` : '')
-      + `<button class="btn sm sec" onclick="goTo(last[${i}],'watch','${esc(r.id)}')">관전</button>`;
+      + `<button class="btn sm sec" onclick="goTo(last[${i}],'watch','${esc(r.id)}')">관전</button>`
+      + `<button class="btn sm del" onclick="deleteRoom(${i},'${esc(r.id)}')" title="방 삭제 (관리자 비밀번호 필요)">🗑</button>`;
     return `<div class="room ${lobby?'lobby':''}">
       <div class="info">
         <div><span class="tag ${lobby?'g':''}">${esc(inst.name)}</span><b style="font-family:ui-monospace,monospace">#${esc(r.id)}</b>
@@ -303,6 +307,33 @@ function renderRooms(list){
       <div class="acts">${acts}</div>
     </div>`;
   }).join('');
+}
+
+/* ───── [사용자 2026-12-16] 관리자 방 삭제 — 방 만들고 잊어 방장도 못 지우는 방을 운영자가 지운다 ─────
+   비밀번호는 각 서버의 STATUS_ADMIN_TOKEN. 한 번 맞으면 이 탭(sessionStorage)에만 기억해 다음 삭제부터 다시 묻지 않는다
+   (탭을 닫으면 잊음, 틀리면 바로 지움). 서버가 틀린 비번을 10분에 5번까지만 받는다. */
+const ADMIN_PW_KEY = 'gaia-status-adminPw';
+async function deleteRoom(i, gameId){
+  const inst = last[i];
+  const room = (inst.rooms||[]).find(r=>r.id===gameId);
+  const who = room ? room.players.map(p=>p.name).join(', ') : '';
+  let pw = '';
+  try { pw = sessionStorage.getItem(ADMIN_PW_KEY) || ''; } catch(e){}
+  if (!pw){
+    pw = (prompt(`${inst.name} #${gameId} 방을 삭제합니다.\n관리자 비밀번호:`) || '').trim();
+    if (!pw) return;
+  } else if (!confirm(`${inst.name} #${gameId} 방을 삭제할까요?${who?`\n참가자: ${who}`:''}\n(진행 중이던 게임도 사라지고 되돌릴 수 없습니다)`)) return;
+  try{
+    const r = await fetch(inst.url + '/api/status/delete-room', {
+      method:'POST', headers:{'Content-Type':'application/json'}, cache:'no-store',
+      body: JSON.stringify({ gameId, password: pw }) });
+    let j = {}; try { j = await r.json(); } catch(e){}
+    if (r.status === 403){ try{ sessionStorage.removeItem(ADMIN_PW_KEY); }catch(e){} alert(j.error || '비밀번호가 틀렸습니다.'); return; }
+    if (r.status === 404 && !j.error){ alert(`${inst.name}가 아직 방 삭제를 지원하지 않습니다 (서버 업데이트 필요).`); return; }
+    if (!r.ok || !j.ok){ alert(j.error || `삭제 실패 (${r.status})`); return; }
+    try{ sessionStorage.setItem(ADMIN_PW_KEY, pw); }catch(e){}
+    tick();
+  }catch(e){ alert(`${inst.name}에 연결하지 못했습니다 (서버가 꺼져 있거나 아직 방 삭제 기능이 배포되지 않은 서버).`); }
 }
 
 let last = INSTANCES.map(i=>({ ...i, state:'wait' }));

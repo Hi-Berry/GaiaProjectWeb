@@ -320,9 +320,19 @@ export default function Lobby() {
           <p className="text-muted-foreground">
             Multiplayer space strategy game for 2-4 players
           </p>
-          <Badge variant={connected ? 'default' : 'destructive'}>
-            {connected ? 'Connected' : 'Connecting...'}
-          </Badge>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Badge variant={connected ? 'default' : 'destructive'}>
+              {connected ? 'Connected' : 'Connecting...'}
+            </Badge>
+            {/* [사용자 2026-12-16] 각 서버 로비에서 서버 현황 페이지(메인·예비 서버 방 모아 보기)로 돌아가기 */}
+            <a
+              href="https://frolicking-starburst-463b06.netlify.app/"
+              className="inline-flex items-center gap-1 rounded-md border border-indigo-400/40 bg-indigo-500/10 px-2.5 py-0.5 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/20"
+              data-testid="link-status-page"
+            >
+              🪐 서버 현황 · 전체 방 목록
+            </a>
+          </div>
         </div>
 
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-center text-sm text-amber-200">

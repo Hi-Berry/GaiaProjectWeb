@@ -4264,6 +4264,16 @@ function removeGameFromServer(io: SocketIOServer, gameId: string, why: string) {
 	log(`Game ${gameId} deleted (${why})`, 'game', gameId);
 }
 
+/** [사용자 2026-12-16] 서버 현황 페이지에서 운영자가 관리자 비번으로 방을 지운다(방 만들고 잊은 방 정리).
+ *  비번 확인은 호출하는 HTTP 라우트(index.ts)가 한다. 지우는 방식은 방장 삭제와 같다. */
+export function adminDeleteRoom(gameId: string): { ok: true } | { ok: false; error: string } {
+	const g = games.get(gameId) as any;
+	if (!g || g.simulation || g.replay) return { ok: false, error: '방이 없습니다 (이미 지워졌을 수 있음)' };
+	if (!_io) return { ok: false, error: '서버 준비 전입니다' };
+	removeGameFromServer(_io, gameId, `by admin (status page) in ${g.currentPhase}`);
+	return { ok: true };
+}
+
 function sweepIdleRooms(io: SocketIOServer) {
 	const now = Date.now();
 	const seated = new Set(socketToPlayerMap.values()); // 지금 접속해 있는 좌석
