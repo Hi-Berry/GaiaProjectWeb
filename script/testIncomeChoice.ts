@@ -63,7 +63,7 @@ A.on('connect', async () => {
 	console.log('  · 1라운드 내 차례 도착');
 	// 교역소 → 의회 (시험용 자원 지급)
 	const myMine = () => g.map.find((t: any) => t.ownerId === me && t.structure === 'mine');
-	await call(A, 'admin_set_player_state', { gameId, targetPlayerId: me, adminCode: '0011', resources: { ore: 30, credits: 40 } });
+	await call(A, 'admin_set_player_state', { gameId, targetPlayerId: me, adminCode: '381412', resources: { ore: 30, credits: 40 } });
 	const mineTile = myMine(); if (!mineTile) { console.log('RETRY 광산 없음'); process.exit(2); }
 	A.emit('upgrade_structure', { gameId, tileId: mineTile.id, target: 'trading_station' }); await sleep(600);
 	A.emit('end_turn', { gameId }); await sleep(600);
@@ -87,7 +87,7 @@ A.on('connect', async () => {
 		if (getIncomeOrderChoices({ faction: 'ambas', power1: cand[0], power2: cand[1], power3: cand[2] } as any, items).length >= 2) { bowls = cand; break; }
 	}
 	if (!bowls) { console.log('RETRY 갈리는 그릇을 못 찾음', JSON.stringify(prev)); process.exit(2); }
-	await call(A, 'admin_set_player_state', { gameId, targetPlayerId: me, adminCode: '0011', resources: { power1: bowls[0], power2: bowls[1], power3: bowls[2] } });
+	await call(A, 'admin_set_player_state', { gameId, targetPlayerId: me, adminCode: '381412', resources: { power1: bowls[0], power2: bowls[1], power3: bowls[2] } });
 	A.emit('pass_round', { gameId, newBonusTileId: pass }); await sleep(400);
 
 	// ① 2라운드 수익: 내게 두 선택지

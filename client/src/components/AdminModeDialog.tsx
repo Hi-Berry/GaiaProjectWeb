@@ -14,7 +14,9 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { getFederationEntries, getRollbackQuota, isHiddenSpectatorName, ROLLBACK_LIMIT_PER_PLAYER } from '@shared/gameConfig';
 
-const ADMIN_PASSWORD = '0011';
+/** [사용자 2026-12-16] 관리자 비번은 브라우저 코드에 두지 않는다 — 입장할 때 서버(admin_verify)가 확인하고,
+ *  확인된 비번을 이 탭이 열려 있는 동안만 기억해 관리자 기능 호출마다 보낸다(서버가 매번 다시 확인). */
+let verifiedAdminCode = '';
 
 type EditablePlayerStats = Pick<PlayerState, 'score' | 'credits' | 'ore' | 'knowledge' | 'qic' | 'power1' | 'power2' | 'power3'>;
 type EditableTaklonsBrain = {
@@ -91,7 +93,7 @@ function PlayerAdminEditor({ gameId, playerId, player }: { gameId: string; playe
     }
 
     try {
-      await GameClient.adminSetPlayerState(gameId, playerId, resources, ADMIN_PASSWORD);
+      await GameClient.adminSetPlayerState(gameId, playerId, resources, verifiedAdminCode);
       setMessage('저장됨');
     } catch (err: any) {
       setMessage(err?.message || '저장 실패');
@@ -246,7 +248,7 @@ function SeatPasswordRow({ game, playerId }: { game: GameState; playerId: string
     setBusy(true);
     setMessage('');
     try {
-      await GameClient.adminSetSeatPassword(game.id, playerId, pw, ADMIN_PASSWORD);
+      await GameClient.adminSetSeatPassword(game.id, playerId, pw, verifiedAdminCode);
       setDone(pw);
       setPw('');
       setMessage('설정했습니다');
@@ -318,7 +320,7 @@ function ForceEndGameButton({ gameId, ended }: { gameId: string; ended: boolean 
     setBusy(true);
     setMessage('');
     try {
-      await GameClient.adminForceEndGame(gameId, ADMIN_PASSWORD);
+      await GameClient.adminForceEndGame(gameId, verifiedAdminCode);
       setMessage('게임을 종료했습니다. 점수 화면이 표시됩니다.');
     } catch (err: any) {
       setMessage(err?.message || '실패');
@@ -365,7 +367,7 @@ function KickSpectatorPanel({ game }: { game: GameState }) {
     setBusy(spectatorId);
     setMessage('');
     try {
-      await GameClient.adminKickSpectator(game.id, spectatorId, ADMIN_PASSWORD);
+      await GameClient.adminKickSpectator(game.id, spectatorId, verifiedAdminCode);
       setMessage(`${name}님을 강퇴했습니다.`);
     } catch (err: any) {
       setMessage(err?.message || '실패');
@@ -411,7 +413,7 @@ function RollbackTurnPanel({ game }: { game: GameState }) {
     setBusy(targetPlayerId);
     setMessage('');
     try {
-      const name = await GameClient.adminRollbackTurn(game.id, ADMIN_PASSWORD, targetPlayerId);
+      const name = await GameClient.adminRollbackTurn(game.id, verifiedAdminCode, targetPlayerId);
       setMessage(`${name ?? '플레이어'}의 마지막 턴 시작으로 되돌렸습니다.`);
     } catch (err: any) {
       setMessage(err?.message || '실패');
@@ -465,7 +467,7 @@ function RollbackQuotaRow({ game, playerId }: { game: GameState; playerId: strin
     setBusy(true);
     setMessage('');
     try {
-      const r = await GameClient.adminSetRollbackRemaining(game.id, playerId, next, ADMIN_PASSWORD);
+      const r = await GameClient.adminSetRollbackRemaining(game.id, playerId, next, verifiedAdminCode);
       setValue(String(r.remaining));
       setMessage(`잔여 ${r.remaining}회로 설정`);
     } catch (err: any) {
@@ -527,7 +529,7 @@ function SetCurrentTurnPanel({ game }: { game: GameState }) {
     setBusy(targetPlayerId);
     setMessage('');
     try {
-      await GameClient.adminSetCurrentTurn(game.id, targetPlayerId, ADMIN_PASSWORD);
+      await GameClient.adminSetCurrentTurn(game.id, targetPlayerId, verifiedAdminCode);
       setMessage(`${game.players[targetPlayerId]?.name ?? '플레이어'}(으)로 현재 턴을 지정했습니다.`);
     } catch (err: any) {
       setMessage(err?.message || '실패');
@@ -577,7 +579,7 @@ function FederationTogglePanel({ game }: { game: GameState }) {
     setBusy(key);
     setMessage('');
     try {
-      const nowGreen = await GameClient.adminToggleFederationGreen(game.id, targetPlayerId, index, ADMIN_PASSWORD);
+      const nowGreen = await GameClient.adminToggleFederationGreen(game.id, targetPlayerId, index, verifiedAdminCode);
       setMessage(`${game.players[targetPlayerId]?.name ?? '플레이어'} 연방 #${index + 1} → ${nowGreen ? '초록(사용가능)' : '빨강(사용됨)'}`);
     } catch (err: any) {
       setMessage(err?.message || '실패');
@@ -633,8 +635,9 @@ function FederationTogglePanel({ game }: { game: GameState }) {
 
 export function AdminModeDialog({ open, onOpenChange, game }: AdminModeDialogProps) {
   const [password, setPassword] = useState('');
-  const [unlocked, setUnlocked] = useState(false);
+  const [unlocked, setUnlocked] = useState(() => !!verifiedAdminCode);
   const [error, setError] = useState('');
+  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -643,13 +646,19 @@ export function AdminModeDialog({ open, onOpenChange, game }: AdminModeDialogPro
     }
   }, [open]);
 
-  const submitPassword = () => {
-    if (password === ADMIN_PASSWORD) {
+  const submitPassword = async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      await GameClient.adminVerify(password);
+      verifiedAdminCode = password.trim();
       setUnlocked(true);
       setError('');
-      return;
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : '비밀번호가 맞지 않습니다.');
+    } finally {
+      setChecking(false);
     }
-    setError('비밀번호가 맞지 않습니다.');
   };
 
   return (
@@ -684,8 +693,8 @@ export function AdminModeDialog({ open, onOpenChange, game }: AdminModeDialogPro
               />
             </div>
             {error && <div className="text-xs text-red-400">{error}</div>}
-            <Button type="submit" className="w-full">
-              입장
+            <Button type="submit" className="w-full" disabled={checking || !password.trim()}>
+              {checking ? '확인 중…' : '입장'}
             </Button>
           </form>
         ) : (

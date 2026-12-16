@@ -313,7 +313,7 @@ while (!rollbackApplied && Date.now() < rollbackDeadline && hostTracker.wire.cur
       await emitAck(
         host,
         'admin_rollback_turn',
-        { gameId, adminCode: '0011' },
+        { gameId, adminCode: '381412' },
       );
       rollbackApplied = true;
       break;

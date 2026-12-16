@@ -131,7 +131,7 @@ A.on('connect', async () => {
 	// ⑥ 관리자
 	res = await emit<any>(A, 'admin_set_rollback_remaining', { gameId, adminCode: 'wrong', targetPlayerId: aId, remaining: 1 });
 	check(!!res?.error, `⑥ 틀린 관리자 비번은 거부 ("${res?.error}")`);
-	res = await emit<any>(A, 'admin_set_rollback_remaining', { gameId, adminCode: '0011', targetPlayerId: aId, remaining: 1 });
+	res = await emit<any>(A, 'admin_set_rollback_remaining', { gameId, adminCode: '381412', targetPlayerId: aId, remaining: 1 });
 	await waitFor(() => getRollbackQuota(lastA, aId).remaining === 1);
 	const q = getRollbackQuota(lastA, aId);
 	check(res?.ok && q.remaining === 1 && q.limit === ROLLBACK_LIMIT_PER_PLAYER + 1, `⑥ 잔여 1로 고치면 한도 ${q.limit}·잔여 ${q.remaining}`);
@@ -139,7 +139,7 @@ A.on('connect', async () => {
 	await waitFor(() => !!lastB?.pendingRollback);
 	check(!!res?.ok && lastB?.pendingRollback?.ordinal === ROLLBACK_LIMIT_PER_PLAYER + 1, `⑥ 다시 요청 가능 — (${lastB?.pendingRollback?.ordinal}/${lastB?.pendingRollback?.limit})`);
 	await emit<any>(B, 'respond_rollback', { gameId, accept: false, playerId: bId });
-	res = await emit<any>(A, 'admin_set_rollback_remaining', { gameId, adminCode: '0011', targetPlayerId: aId, remaining: -1 });
+	res = await emit<any>(A, 'admin_set_rollback_remaining', { gameId, adminCode: '381412', targetPlayerId: aId, remaining: -1 });
 	check(!!res?.error, `⑥ 음수 잔여는 거부 ("${res?.error}")`);
 
 	finish();

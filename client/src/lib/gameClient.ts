@@ -459,6 +459,17 @@ export const GameClient = {
     s.emit('debug_set_resources', { gameId, resources });
   },
 
+  /** 관리자 모드 입장 비번 확인 — 비번은 서버만 안다(브라우저 코드에 넣지 않음). */
+  adminVerify(adminCode: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const s = getSocket();
+      s.emit('admin_verify', { adminCode }, (response: any) => {
+        if (response?.ok) resolve();
+        else reject(new Error(response?.error || '비밀번호가 맞지 않습니다.'));
+      });
+    });
+  },
+
   adminSetPlayerState(gameId: string, targetPlayerId: string, resources: Partial<PlayerState>, adminCode: string): Promise<void> {
     return new Promise((resolve, reject) => {
       const s = getSocket();

@@ -47,7 +47,7 @@ async function playOne(friendly: boolean): Promise<string | null> {
 		for (const [j, pid] of ids.entries()) if (g.pendingIncomeOrder?.playerId === pid) { ss[j].emit('select_all_income_items', { gameId }); await sleep(80); ss[j].emit('finish_income_selection', { gameId }); }
 		await sleep(300);
 	}
-	await call(ss[0], 'admin_force_end_game', { gameId, adminCode: '0011' });
+	await call(ss[0], 'admin_force_end_game', { gameId, adminCode: '381412' });
 	for (let i = 0; i < 30; i++) {
 		const f = fs.readdirSync(DATA_DIR).find((x: string) => x.endsWith(`_${gameId}.json`));
 		if (f) { const full = path.join(DATA_DIR, f); made.push(full); ss.forEach((s) => s.close()); return full; }

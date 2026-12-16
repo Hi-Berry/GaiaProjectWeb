@@ -60,7 +60,7 @@ socks[0].on('connect', async () => {
 	if (!g) { console.log('RETRY 메인 단계까지 못 감'); process.exit(2); }
 	if ((g.botPlayerIds ?? []).length) { console.log('RETRY 봇이 끼었다', g.botPlayerIds); process.exit(2); }
 	await sleep(2500); // 첫 차례 사람이 '생각하는' 시간
-	await call(socks[0], 'admin_force_end_game', { gameId, adminCode: '0011' });
+	await call(socks[0], 'admin_force_end_game', { gameId, adminCode: '381412' });
 	await sleep(600);
 	g = (await call(socks[0], 'get_game', { gameId })).game;
 	const s = g.gameEndSummary;
@@ -84,7 +84,7 @@ socks[0].on('connect', async () => {
 	solo.emit('auto_setup_test', { gameId: c2.gameId, selfPlay: false });
 	const g2a = await driveSetup(c2.gameId, [c2.playerId], [solo]);
 	if (!g2a) { console.log('RETRY 봇 판이 메인까지 못 감'); process.exit(2); }
-	await call(solo, 'admin_force_end_game', { gameId: c2.gameId, adminCode: '0011' });
+	await call(solo, 'admin_force_end_game', { gameId: c2.gameId, adminCode: '381412' });
 	await sleep(600);
 	const g2 = (await call(solo, 'get_game', { gameId: c2.gameId })).game;
 	check(!!g2.gameEndSummary && (g2.gameEndSummary.badges ?? []).length === 0, `④ 봇이 낀 판: 요약 ${!!g2.gameEndSummary} · 뱃지 ${(g2.gameEndSummary?.badges ?? []).length}개`);

@@ -52,7 +52,7 @@ A.on('connect', async () => {
 	driving = false;
 	const p0 = last.players[me];
 	console.log(`종족 ${p0.faction}, 포머 ${p0.gaiaformers}, 라운드 ${last.roundNumber}`);
-	await emit(A, 'admin_set_player_state', { gameId, targetPlayerId: me, adminCode: '0011', resources: { credits: 20, qic: 10, ore: 10, knowledge: 10 } });
+	await emit(A, 'admin_set_player_state', { gameId, targetPlayerId: me, adminCode: '381412', resources: { credits: 20, qic: 10, ore: 10, knowledge: 10 } });
 	await sleep(400);
 
 	const tfMars = (last.map || []).find((t: any) => t.type === 'ship_tf_mars');

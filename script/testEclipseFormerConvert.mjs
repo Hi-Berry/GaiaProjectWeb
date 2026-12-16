@@ -55,7 +55,7 @@ if (g.currentPhase !== 'main') skip('메인 단계 진입 실패: ' + g.currentP
 
 // 이클립스 승선 → 6C 소행성 액션으로 pending 만들기
 const eclipse = (g.map || []).find(t => t.type === 'ship_eclipse');
-await call(A, 'admin_set_player_state', { gameId, targetPlayerId: me, resources: { qic: 9, credits: 30, score: 40 }, adminCode: '0011' });
+await call(A, 'admin_set_player_state', { gameId, targetPlayerId: me, resources: { qic: 9, credits: 30, score: 40 }, adminCode: '381412' });
 await sleep(400);
 const dist = (a, b) => (Math.abs(a.q - b.q) + Math.abs(a.r - b.r) + Math.abs(a.q + a.r - b.q - b.r)) / 2;
 for (let q = 0; q <= 9; q++) {

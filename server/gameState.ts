@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { log } from './index';
 import { getClientBuildId } from './static';
+import { checkAdminPassword, clientKeyFrom } from './adminAuth';
 import { setSeatPassword, findSeatByPassword, exportSeatAuth, importSeatAuth } from './accounts';
 import { liveSnapshotEnabled, encodeSnapshot, decodeSnapshot, upsertLiveGame, deleteLiveGame, fetchLiveGame, fetchLiveGamesForServer, logLive, type LiveRow } from './liveSnapshot';
 import { StateCloner } from './ai/stateCloner';
@@ -4264,6 +4265,15 @@ function removeGameFromServer(io: SocketIOServer, gameId: string, why: string) {
 	log(`Game ${gameId} deleted (${why})`, 'game', gameId);
 }
 
+/** 소켓 관리자 이벤트(게임 안 관리자 모드)의 비번 확인 — 고정 비번, adminAuth.ts. 통과면 null, 아니면 보여줄 오류 문구. 틀리면 서버 로그에 접속 주소를 남긴다. */
+function adminDenied(socket: { handshake: { headers: import('http').IncomingHttpHeaders; address: string } }, adminCode: unknown): string | null {
+	const key = clientKeyFrom(socket.handshake.headers, socket.handshake.address);
+	const r = checkAdminPassword(adminCode, key, 'game');
+	if (r.ok) return null;
+	if (r.status === 403) log(`[ADMIN] 비번 틀림 (${key})`, 'socket');
+	return r.error;
+}
+
 /** [사용자 2026-12-16] 서버 현황 페이지에서 운영자가 관리자 비번으로 방을 지운다(방 만들고 잊은 방 정리).
  *  비번 확인은 호출하는 HTTP 라우트(index.ts)가 한다. 지우는 방식은 방장 삭제와 같다. */
 export function adminDeleteRoom(gameId: string): { ok: true } | { ok: false; error: string } {
@@ -5008,12 +5018,19 @@ export function setupGameServer(httpServer: HTTPServer) {
 			executeBotTurnIfNeeded(io, game as ServerGameState).catch(() => { });
 		});
 
+		/* [사용자 2026-12-16] 게임 안 관리자 모드 입장: 비번을 서버에서 확인한다(브라우저 코드엔 비번이 없다).
+		   이후 관리자 기능도 매번 같은 비번을 보내고 서버가 다시 확인한다. */
+		socket.on('admin_verify', ({ adminCode }: { adminCode: string }, callback?: (r: { ok?: boolean; error?: string }) => void) => {
+			const adminErr = adminDenied(socket, adminCode);
+			callback?.(adminErr ? { error: adminErr } : { ok: true });
+		});
+
 		/* [사용자 2026-11-02] 관리자: 관전자 강퇴. 방에서 내보내고 재접속 명단에서도 지운다.
 		   같은 브라우저가 저장된 관전 id 로 다시 들어오려 하면 watch_game 에서 막는다(브라우저 저장소를 지우면 새로 들어올 수는 있다). */
 		socket.on('admin_kick_spectator', ({ gameId, spectatorId, adminCode }: { gameId: string; spectatorId: string; adminCode: string }, callback?: (r: { ok?: boolean; name?: string; error?: string }) => void) => {
 			const game = games.get(gameId);
 			if (!game) { callback?.({ error: 'Game not found' }); return; }
-			if (adminCode !== '0011') { callback?.({ error: 'Invalid admin password' }); return; }
+			const adminErr = adminDenied(socket, adminCode); if (adminErr) { callback?.({ error: adminErr }); return; }
 			if (!game.spectatorIds?.includes(spectatorId)) { callback?.({ error: '이 방의 관전자가 아닙니다.' }); return; }
 			const name = (game as any).spectatorNames?.[spectatorId] ?? '관전자';
 			let kicked = kickedSpectators.get(gameId);
@@ -5626,8 +5643,9 @@ export function setupGameServer(httpServer: HTTPServer) {
 				callback?.({ error: 'Game not found' });
 				return;
 			}
-			if (adminCode !== '0011') {
-				callback?.({ error: 'Invalid admin password' });
+			const adminErr = adminDenied(socket, adminCode);
+			if (adminErr) {
+				callback?.({ error: adminErr });
 				return;
 			}
 			const target = game.players[targetPlayerId];
@@ -5677,7 +5695,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 		socket.on('admin_set_seat_password', ({ gameId, targetPlayerId, password, adminCode }: { gameId: string; targetPlayerId: string; password: string; adminCode: string }, callback?: (r: { ok?: boolean; name?: string; error?: string }) => void) => {
 			const game = games.get(gameId);
 			if (!game) { callback?.({ error: 'Game not found' }); return; }
-			if (adminCode !== '0011') { callback?.({ error: 'Invalid admin password' }); return; }
+			const adminErr = adminDenied(socket, adminCode); if (adminErr) { callback?.({ error: adminErr }); return; }
 			const target = game.players[targetPlayerId];
 			if (!target) { callback?.({ error: 'Player not found' }); return; }
 			if ((game.botPlayerIds ?? []).includes(targetPlayerId)) { callback?.({ error: '봇 좌석에는 비밀번호를 걸 수 없습니다' }); return; }
@@ -5709,7 +5727,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 		socket.on('admin_force_end_game', ({ gameId, adminCode }: { gameId: string; adminCode: string }, callback?: (r: { ok?: boolean; error?: string }) => void) => {
 			const game = games.get(gameId);
 			if (!game) { callback?.({ error: 'Game not found' }); return; }
-			if (adminCode !== '0011') { callback?.({ error: 'Invalid admin password' }); return; }
+			const adminErr = adminDenied(socket, adminCode); if (adminErr) { callback?.({ error: adminErr }); return; }
 			if (game.currentPhase === 'gameEnd') { callback?.({ ok: true }); return; }
 			log(`Admin: force end game ${gameId}`, 'game', gameId);
 			forceFinishStalledGame(io, game as ServerGameState, 'admin force end');
@@ -5722,7 +5740,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 		socket.on('admin_set_current_turn', ({ gameId, targetPlayerId, adminCode }: { gameId: string; targetPlayerId: string; adminCode: string }, callback?: (r: { ok?: boolean; error?: string }) => void) => {
 			const game = games.get(gameId);
 			if (!game) { callback?.({ error: 'Game not found' }); return; }
-			if (adminCode !== '0011') { callback?.({ error: 'Invalid admin password' }); return; }
+			const adminErr = adminDenied(socket, adminCode); if (adminErr) { callback?.({ error: adminErr }); return; }
 			if (game.currentPhase !== 'main') { callback?.({ error: `현재 턴 지정은 액션(main) 단계에서만 가능합니다 (현재: ${game.currentPhase})` }); return; }
 			const idx = game.turnOrder.indexOf(targetPlayerId);
 			if (idx < 0) { callback?.({ error: 'Player not in turn order' }); return; }
@@ -5759,7 +5777,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 		socket.on('admin_set_rollback_remaining', ({ gameId, adminCode, targetPlayerId, remaining }: { gameId: string; adminCode: string; targetPlayerId: string; remaining: number }, callback?: (r: { ok?: boolean; error?: string; remaining?: number; limit?: number }) => void) => {
 			const game = games.get(gameId);
 			if (!game) { callback?.({ error: 'Game not found' }); return; }
-			if (adminCode !== '0011') { callback?.({ error: 'Invalid admin password' }); return; }
+			const adminErr = adminDenied(socket, adminCode); if (adminErr) { callback?.({ error: adminErr }); return; }
 			if (!game.players[targetPlayerId]) { callback?.({ error: 'Player not found' }); return; }
 			const r = Math.floor(Number(remaining));
 			if (!Number.isFinite(r) || r < 0 || r > 99) { callback?.({ error: '잔여 횟수는 0~99 사이로 입력해 주세요.' }); return; }
@@ -5774,7 +5792,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 		socket.on('admin_toggle_federation_green', ({ gameId, targetPlayerId, federationIndex, adminCode }: { gameId: string; targetPlayerId: string; federationIndex: number; adminCode: string }, callback?: (r: { ok?: boolean; error?: string; isGreen?: boolean }) => void) => {
 			const game = games.get(gameId);
 			if (!game) { callback?.({ error: 'Game not found' }); return; }
-			if (adminCode !== '0011') { callback?.({ error: 'Invalid admin password' }); return; }
+			const adminErr = adminDenied(socket, adminCode); if (adminErr) { callback?.({ error: adminErr }); return; }
 			const target = game.players[targetPlayerId];
 			if (!target) { callback?.({ error: 'Player not found' }); return; }
 			// 레거시 string[] → FederationEntry[] 정규화 후 인덱스 토글
@@ -5793,7 +5811,7 @@ export function setupGameServer(httpServer: HTTPServer) {
 		socket.on('admin_rollback_turn', ({ gameId, adminCode, targetPlayerId }: { gameId: string; adminCode: string; targetPlayerId?: string }, callback?: (r: { ok?: boolean; error?: string; playerName?: string }) => void) => {
 			const game = games.get(gameId);
 			if (!game) { callback?.({ error: 'Game not found' }); return; }
-			if (adminCode !== '0011') { callback?.({ error: 'Invalid admin password' }); return; }
+			const adminErr = adminDenied(socket, adminCode); if (adminErr) { callback?.({ error: adminErr }); return; }
 			// 대상 미지정 시 현재 턴 플레이어. 지정 시 그 플레이어의 마지막 턴 시작으로 전체 되감기.
 			const playerId = targetPlayerId || game.turnOrder[game.currentPlayerIndex];
 			if (!playerId) { callback?.({ error: '대상 플레이어를 찾을 수 없습니다.' }); return; }
