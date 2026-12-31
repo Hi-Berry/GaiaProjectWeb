@@ -17,8 +17,8 @@ import { BotLogic } from '../ai/bot';
 import { FederationPlanner } from '../ai/federationPlanner';
 import { StateCloner } from '../ai/stateCloner';
 import { stripHeavy } from './headlessDriver';
-import { ServerGameState, getStructureCount, pendingStepsForbidMine, upgradeRejectReason, researchRejectReason, techActionRejectReason, getLegalEclipseAsteroidMineTileIds } from '../gameState';
-import { getRange, getDistance, ALL_BONUS_TILES, getTerraformCost, getTerraformStepsForFaction, getGaiaBaseQic, getFederationEntries, SHIP_TECH_TILES, BUILDING_LIMITS } from '@shared/gameConfig';
+import { ServerGameState, getStructureCount, hasActiveRangeBonus, getEffectiveGaiaformers, pendingStepsForbidMine, upgradeRejectReason, researchRejectReason, techActionRejectReason, getLegalEclipseAsteroidMineTileIds } from '../gameState';
+import { getRange, getEffectiveBaseRange, getDistance, ALL_BONUS_TILES, getTerraformCost, getTerraformStepsForFaction, getGaiaBaseQic, getFederationEntries, SHIP_TECH_TILES, BUILDING_LIMITS } from '@shared/gameConfig';
 import type { ResearchTrack, HexTile } from '@shared/gameConfig';
 
 const TRACKS: ResearchTrack[] = ['terraforming', 'navigation', 'artificialIntelligence', 'gaiaProject', 'economy', 'science'];
@@ -78,8 +78,7 @@ export function mineMoves(game: ServerGameState, pid: string, opts: { cashQicOnl
 	if (getStructureCount(game, pid, 'mine') >= BUILDING_LIMITS.mine) return out;
 	const ore = p.ore ?? 0, cr = p.credits ?? 0, qic = p.qic ?? 0;
 	const anchors = myAnchors(game, pid);
-	// navigationBonus = 우주선 기술 'Nav+1'(서버 executeBuildMine과 같은 식 — 전엔 빠져 있었다)
-	const range = getRange(p.research?.navigation ?? 0) + (p.navigationBonus ?? 0) + (p.tempRangeBonus || p.rangeBonusActive ? 3 : 0) + (p.gleensNavBonusActive ? 2 : 0);
+	const range = getEffectiveBaseRange(p); // 우주선 기술 'Nav+1' 포함(서버와 같은 식)
 	// 광산(일반·가이아·소행성): 빈 행성. 지금 자원으로 낼 수 있는 비용만(광석=1+테라포밍, QIC=사거리+가이아 기본) — 변환이 필요하면
 	//   변환(프리액션 수) 뒤 상태에서 합법이 된다. 비용 공식은 상한 근사, 최종 판정은 서버.
 	const tfCost = getTerraformCost(p.research?.terraforming ?? 0);
@@ -98,8 +97,8 @@ export function mineMoves(game: ServerGameState, pid: string, opts: { cashQicOnl
 		const rangeQ = Math.max(0, Math.ceil((d - baseRange) / 2));
 		if (rangeQ > qicAvail) continue;
 		const freeMine = !!(p.nextMineFreeFromShipTech || p.spaceshipFed3TfMineFree); // 우주선 기술·연방 무료 광산(비용은 서버 판정)
-		if (freeMine) { /* 비용 필터 생략 */ }
-		else if (t.type === 'asteroid') { if ((p.gaiaformers ?? 0) < 1) continue; }
+		if (t.type === 'asteroid') { if (getEffectiveGaiaformers(p) < 1) continue; } // 무료 광산이어도 포머 필요, 발타크가 QIC로 바꿔 잠근 포머는 못 씀(서버 동일)
+		else if (freeMine) { /* 비용 필터 생략 */ }
 		else if (formedMine) { if (ore < 1 || cr < 2) continue; }
 		else if (t.type === 'gaia') {
 			const gq = p.faction === 'gleens' ? 0 : getGaiaBaseQic(p.faction);
@@ -113,19 +112,19 @@ export function mineMoves(game: ServerGameState, pid: string, opts: { cashQicOnl
 	return out;
 }
 
-/** 메인 액션 전: 일반 턴의 모든 의사-합법 수 */
-function mainActionMoves(game: ServerGameState, pid: string): BotAction[] {
+/** 사거리를 쓰는 수(사거리 보너스가 듣는 수): 광산·란티다 기생 광산·가이아포머 배치·우주선 입장 */
+function rangeActionMoves(game: ServerGameState, pid: string): BotAction[] {
 	const p: any = game.players[pid];
 	const out: BotAction[] = [];
-	const ore = p.ore ?? 0, cr = p.credits ?? 0, qic = p.qic ?? 0, k = p.knowledge ?? 0;
-	const p1 = p.power1 ?? 0, p2 = p.power2 ?? 0, p3 = p.power3 ?? 0;
+	const ore = p.ore ?? 0, cr = p.credits ?? 0, qic = p.qic ?? 0;
 	const anchors = myAnchors(game, pid);
-	const range = getRange(p.research?.navigation ?? 0) + (p.tempRangeBonus || p.rangeBonusActive ? 3 : 0) + (p.gleensNavBonusActive ? 2 : 0);
+	// [사용자 2026-12-31] 우주선 기술 'Nav+1'(navigationBonus)이 빠져 우주선 입장·포머 배치에 QIC를 더 내거나 갈 수 있는 칸을 놓쳤다 → 서버와 같은 공용 식
+	const range = getEffectiveBaseRange(p);
 	const reach = range + 2 * (qic + (p.faction === 'bal_tak' ? (p.gaiaformers ?? 0) : 0));
 
 	out.push(...mineMoves(game, pid));
 	// 란티다 기생광산: 남의 건물 위
-	if (p.faction === 'lantids' && ore >= 1 && cr >= 2) {
+	if (p.faction === 'lantids' && ore >= 1 && cr >= 2 && getStructureCount(game, pid, 'mine') < BUILDING_LIMITS.mine) {
 		for (const t of game.map) {
 			if (!t.ownerId || t.ownerId === pid || !t.structure || (t as any).parasiticMine || SHIP_TYPES.has(t.type as string)) continue;
 			if (pendingStepsForbidMine(game, pid, t as any)) continue;
@@ -134,18 +133,42 @@ function mainActionMoves(game: ServerGameState, pid: string): BotAction[] {
 		}
 	}
 	// 가이아포머 배치: 빈 트랜스딤
-	if ((p.gaiaformers ?? 0) > 0) {
+	if (getEffectiveGaiaformers(p) > 0) {
 		for (const t of game.map) {
 			if (t.type !== 'transdim' || t.ownerId || t.hasGaiaformer) continue;
 			const d = minDist(anchors, t); if (d > reach) continue;
 			out.push({ type: 'place_gaiaformer', params: { tileId: t.id, qicUsed: Math.max(0, Math.ceil((d - range) / 2)) } });
 		}
 	}
+	// 우주선 입장: 미입장 배, 필요 QIC
+	const entered: string[] = p.spaceshipsEntered ?? [];
+	for (const t of game.map) {
+		if (!SHIP_TYPES.has(t.type as string) || entered.includes(t.id)) continue;
+		const d = minDist(anchors, t);
+		const need = Math.max(0, Math.ceil((d - range) / 2)); // range = 연구 사거리 + 이번 턴 활성 보너스
+		// 보너스 타일 +3은 켠 뒤(rangeBonusActive) 표시를 붙여야 서버가 사거리에 넣는다(executeEnterSpaceship)
+		if (need <= qic) out.push({ type: 'enter_spaceship', params: { tileId: t.id, useRangeBonus: !!p.rangeBonusActive, qicToUse: need } } as any);
+	}
+	return out;
+}
+
+/** 메인 액션 전: 일반 턴의 모든 의사-합법 수 */
+function mainActionMoves(game: ServerGameState, pid: string): BotAction[] {
+	const p: any = game.players[pid];
+	const out: BotAction[] = [];
+	const ore = p.ore ?? 0, cr = p.credits ?? 0, qic = p.qic ?? 0, k = p.knowledge ?? 0;
+	const p1 = p.power1 ?? 0, p2 = p.power2 ?? 0, p3 = p.power3 ?? 0;
+	const anchors = myAnchors(game, pid);
+	// [사용자 2026-12-31] 우주선 기술 'Nav+1'(navigationBonus)이 빠져 우주선 입장·포머 배치에 QIC를 더 내거나 갈 수 있는 칸을 놓쳤다 → 서버와 같은 공용 식
+	const range = getEffectiveBaseRange(p);
+	const reach = range + 2 * (qic + (p.faction === 'bal_tak' ? (p.gaiaformers ?? 0) : 0));
+
+	out.push(...rangeActionMoves(game, pid)); // 광산·기생·포머 배치·우주선 입장
 	// 업그레이드
 	for (const t of game.map) {
 		if (t.ownerId !== pid || !t.structure) continue;
 		const targets = t.structure === 'mine' ? ['trading_station']
-			: t.structure === 'trading_station' ? ['research_lab', 'planetary_institute']
+			: t.structure === 'trading_station' ? ['research_lab', 'planetary_institute', 'academy_left', 'academy_right'] // 교역소→아카데미는 매드안드로이드만(판정 함수가 거른다)
 			: t.structure === 'research_lab' ? ['academy_left', 'academy_right', 'planetary_institute'] : [];
 		for (const target of targets) if (!upgradeRejectReason(game, pid, t.id, target)) out.push({ type: 'upgrade_structure', params: { tileId: t.id, target } });
 	}
@@ -188,18 +211,7 @@ function mainActionMoves(game: ServerGameState, pid: string): BotAction[] {
 	// 보너스 타일 액션
 	const bonus = ALL_BONUS_TILES.find(b => b.id === p.bonusTile);
 	if (bonus?.specialAction && !p.usedBonusAction) out.push({ type: 'use_bonus_action', params: { actionId: bonus.specialAction } });
-	// 우주선 입장: 미입장 배, 필요 QIC(근사)·사거리 보너스 변형
 	const entered: string[] = p.spaceshipsEntered ?? [];
-	for (const t of game.map) {
-		if (!SHIP_TYPES.has(t.type as string) || entered.includes(t.id)) continue;
-		const d = minDist(anchors, t);
-		const need = Math.max(0, Math.ceil((d - range) / 2)); // range = 연구 사거리 + 이번 턴 활성 보너스
-		if (need <= qic) out.push({ type: 'enter_spaceship', params: { tileId: t.id, useRangeBonus: false, qicToUse: need } } as any);
-		if (bonus?.specialAction === 'range_3' && !p.usedBonusAction && !p.rangeBonusActive) {
-			const needB = Math.max(0, Math.ceil((d - range - 3) / 2));
-			if (needB <= qic) out.push({ type: 'enter_spaceship', params: { tileId: t.id, useRangeBonus: true, qicToUse: needB } } as any);
-		}
-	}
 	// 우주선 액션: 탑승한 배의 1~3번, 업글형(트왈 #2 TS→랩, 리벨 #2 광산→TS)은 대상 타일별
 	for (const sid of entered) {
 		const t = game.map.find(x => x.id === sid); if (!t) continue;
@@ -258,7 +270,7 @@ function freeActionMoves(game: ServerGameState, pid: string): BotAction[] {
 		'1qic-to-1ore': qic >= 1, '1ore-to-1credit': ore >= 1, '1knowledge-to-1credit': k >= 1, '1power-to-1credit': p3 >= 1,
 		'3power-to-1ore': p3 >= 3, '4power-to-1qic': p3 >= 4, '4power-to-1knowledge': p3 >= 4, '1ore-to-1token': ore >= 1,
 		'2power-to-1ore-1credit': p3 >= 2 && p.faction === 'nevlas', '3power-to-2ore': p3 >= 3 && p.faction === 'nevlas',
-		'1brain-to-3credit': p.faction === 'taklons' && p.brainStoneBowl === 3, '1power-to-1k-gaiaformer': p.faction === 'itars',
+		'1brain-to-3credit': p.faction === 'taklons' && p.brainStoneBowl === 3, '1power-to-1k-gaiaformer': p.faction === 'nevlas' && p3 >= 1, // 네블라스 전용(전엔 아이타로 잘못 적혀 네블라스가 못 썼다)
 	};
 	for (const t of CONVERT_TYPES) if (need[t]) out.push({ type: 'convert_resource', params: { type: t } });
 	// 타클론: 파워 변환에 브레인스톤(3파워) 사용 변형
@@ -299,8 +311,54 @@ function canUseSteps(game: ServerGameState, pid: string, buy: { steps: number; c
 	} finally { p.pendingTerraformSteps = steps0; p.credits = cr0; }
 }
 
+type RangeFlag = 'tempRangeBonus' | 'rangeBonusActive' | 'gleensNavBonusActive';
+/** 사거리 보너스를 켜는 수인가 — 켜지는 표시와 드는 지식. 아니면 null. */
+export function rangePurchase(game: ServerGameState, m: BotAction): { flag: RangeFlag; knowledge: number } | null {
+	const q: any = m.params ?? {};
+	if (m.type === 'use_bonus_action' && q.actionId === 'range_3') return { flag: 'rangeBonusActive', knowledge: 0 };
+	if (m.type === 'use_special_action' && q.actionId === 'gleens-2nav') return { flag: 'gleensNavBonusActive', knowledge: 0 };
+	if (m.type === 'use_ship_action' && q.actionIndex === 3 && game.map.find(t => t.id === q.shipTileId)?.type === 'ship_twilight') return { flag: 'tempRangeBonus', knowledge: 1 };
+	return null;
+}
+
+/**
+ * 켜 둔 사거리 보너스가 실제로 쓸모 있는 수: 광산(기생 포함)·포머 배치·우주선 입장 중, 지금 자원으로 바로 둘 수 있고
+ *   보너스 덕에 드는 QIC가 줄어드는 것(= 보너스 없이는 못 가거나 QIC를 더 내야 하는 칸).
+ * [사용자 2026-12-31] 신경망 봇이 갈 곳을 안 보고 +3 사거리(트왈라잇 1K·보너스 타일)·글린 +2를 켜서 버렸다(2026-11~12 실전 202번 중 72번).
+ */
+function rangeBonusMoves(game: ServerGameState, pid: string, moves: BotAction[]): BotAction[] {
+	const p: any = game.players[pid];
+	const anchors = myAnchors(game, pid), qic = p.qic ?? 0;
+	const withB = getEffectiveBaseRange(p), without = getRange(p.research?.navigation ?? 0) + (p.navigationBonus ?? 0);
+	const needQ = (d: number, r: number) => Math.max(0, Math.ceil((d - r) / 2));
+	const brain = p.faction === 'taklons' && p.brainStoneBowl != null && !p.brainStoneInGaia && !p.brainStoneSpent ? 1 : 0;
+	const tokens = (p.power1 ?? 0) + (p.power2 ?? 0) + (p.power3 ?? 0);
+	const gaia = p.research?.gaiaProject ?? 0;
+	const formerOk = getEffectiveGaiaformers(p) > 0 && gaia >= 1 && tokens + brain >= (gaia >= 4 ? 3 : gaia >= 3 ? 4 : 6);
+	const shipOk = (p.spaceshipsEntered ?? []).length < 3 && (p.score ?? 0) >= (p.faction === 'bal_tak' ? 7 : 5)
+		&& !((p.faction === 'itars' || p.faction === 'nevlas') && tokens < 1) && !(p.faction === 'taklons' && p.brainStoneInGaia);
+	const nowMines = new Set(mineMoves(game, pid, { cashQicOnly: true }).map(m => (m.params as any).tileId));
+	return moves.filter(m => {
+		if (m.type === 'place_gaiaformer' ? !formerOk : m.type === 'enter_spaceship' ? !shipOk : m.type !== 'build_mine') return false;
+		const t = game.map.find(x => x.id === (m.params as any).tileId);
+		if (!t || t.hasGaiaformer) return false; // 내 포머 칸 광산은 사거리 비용이 없다
+		if (m.type === 'build_mine' && !t.ownerId && !nowMines.has(t.id)) return false;
+		const d = minDist(anchors, t);
+		return needQ(d, withB) <= qic && needQ(d, withB) < needQ(d, without);
+	});
+}
+
+/** 사거리 보너스를 켜면 바로 쓸 곳이 있는가(켠 상태를 잠깐 만들어 같은 후보로 판정) */
+function canUseRange(game: ServerGameState, pid: string, buy: { flag: RangeFlag; knowledge: number }): boolean {
+	const p: any = game.players[pid];
+	if ((p.knowledge ?? 0) < buy.knowledge || hasActiveRangeBonus(p) || (p.pendingTerraformSteps ?? 0) > 0) return false; // 겹쳐 켜기·삽 든 상태는 사람도 불가
+	const flag0 = p[buy.flag];
+	p[buy.flag] = true;
+	try { return rangeBonusMoves(game, pid, rangeActionMoves(game, pid)).length > 0; } finally { p[buy.flag] = flag0; }
+}
+
 /** 현재 차례 플레이어의 의사-합법 수 전체(메인 전: 메인 액션+프리액션 / 메인 후: end_turn+프리액션).
- *  allowWastedSteps: 지을 곳 없는 삽 구매도 후보에 남긴다 — 사람이 실제로 둔 수를 라벨로 찾는 학습 데이터·커버리지 점검용. */
+ *  allowWastedSteps: 쓸 곳 없는 삽·사거리 보너스 구매도 후보에 남긴다 — 사람이 실제로 둔 수를 라벨로 찾는 학습 데이터·커버리지 점검용. */
 export function generateMoves(game: ServerGameState, pid: string, opts: { freeActions?: boolean; allowWastedSteps?: boolean } = {}): BotAction[] {
 	if (game.currentPhase !== 'main') return [];
 	if (game.turnOrder[game.currentPlayerIndex] !== pid || game.players[pid]?.hasPassed) return [];
@@ -316,8 +374,11 @@ export function generateMoves(game: ServerGameState, pid: string, opts: { freeAc
 		if (mines.length) moves = mines;
 	}
 	if (!game.hasDoneMainAction && !opts.allowWastedSteps) {
+		// 사거리 보너스를 켠 상태: 그 보너스가 쓸모 있는 칸이 있으면 그 수만(사람은 서버가 다른 메인 액션을 막는다)
+		if (hasActiveRangeBonus(game.players[pid])) { const use = rangeBonusMoves(game, pid, moves); if (use.length) return use; }
 		const memo = new Map<string, boolean>();
 		moves = moves.filter(m => {
+			const rb = rangePurchase(game, m); if (rb) return canUseRange(game, pid, rb);
 			const buy = stepPurchase(game, pid, m); if (!buy) return true;
 			const key = `${buy.steps}|${buy.credits}|${buy.main}`;
 			let ok = memo.get(key); if (ok === undefined) memo.set(key, ok = canUseSteps(game, pid, buy));
@@ -382,7 +443,7 @@ export function generatePendingOptions(game: ServerGameState, pid: string): { ke
 	if (owns('pendingTwilightFederation')) return { key: 'twilightFed', options: getFederationEntries(p).map((f: any) => ({ type: 'confirm_twilight_federation', params: { rewardId: f.rewardId } })) };
 	if (owns('pendingLostPlanet')) {
 		const anchors = myAnchors(game, pid);
-		const range = getRange(p.research?.navigation ?? 0);
+		const range = getRange(p.research?.navigation ?? 0) + (p.navigationBonus ?? 0); // 임시 사거리 보너스는 잊혀진 행성에 안 쓰인다(서버 동일)
 		const opts: BotAction[] = [];
 		for (const t of game.map) {
 			if ((t.type !== 'space' && t.type !== 'deep_space') || t.ownerId || (t as any).spaceStation) continue;
@@ -393,7 +454,7 @@ export function generatePendingOptions(game: ServerGameState, pid: string): { ke
 	}
 	if (owns('pendingTFMarsGaiaProject')) {
 		const anchors = myAnchors(game, pid);
-		const range = getRange(p.research?.navigation ?? 0);
+		const range = getEffectiveBaseRange(p);
 		const opts: BotAction[] = [{ type: 'skip_tfmars_gaia_project', params: {} }];
 		for (const t of game.map) {
 			if (t.type !== 'transdim' || t.ownerId || t.hasGaiaformer) continue;
