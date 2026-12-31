@@ -8942,6 +8942,9 @@ export function pendingStepsForbidMine(game: ServerGameState, playerId: string, 
 	if (!player || (player.pendingTerraformSteps || 0) <= 0) return false;
 	if (game.pendingSpaceshipFedMine?.playerId === playerId) return false;
 	if (player.nextMineFreeFromShipTech || player.spaceshipFed3TfMineFree || game.pendingShipTechMine?.playerId === playerId) return false;
+	// [사용자 2026-12-31] 란티다 기생(남의 건물 칸)은 테라포밍을 안 쓴다 → 칸의 원래 행성이 몇 스텝이든 금지.
+	//   전엔 행성 종류만 봐서 1스텝 이상 행성 위 기생이 통과됐다(확정 룰 2026-08-17과 어긋남). 2TF+광산 타일 등은 위에서 이미 예외.
+	if (tile.structure != null && tile.ownerId != null && tile.ownerId !== playerId) return true;
 	const isPendingGaiaBuild = (player.pendingGaiaformerTiles || []).includes(tile.id);
 	const stepsNeeded = (tile.type === 'gaia' || tile.type === 'transdim' || isPendingGaiaBuild)
 		? 0 : getTerraformStepsForFaction(game, player.faction!, tile.type);
@@ -9013,7 +9016,9 @@ export function executeBuildMine(io: SocketIOServer, game: ServerGameState, play
 	if (pendingStepsForbidMine(game, playerId, tile)) {
 		debugLog(game, `executeBuildMine rejected: terraform step pending but target ${tileId} (${tile.type}) needs 0 steps`, 'error');
 		if (!game.botPlayerIds?.includes(playerId) && !(game as any).simulation) {
-			emitRoomError(io, game, playerId, '테라포밍 스텝을 구매한 상태에서는 1스텝 이상 소모되는 행성에만 광산을 지을 수 있습니다.');
+			emitRoomError(io, game, playerId, tile.structure != null && tile.ownerId != null && tile.ownerId !== playerId
+				? '테라포밍 스텝을 구매한 상태에서는 기생 광산을 지을 수 없습니다 (테라포밍이 필요한 빈 행성에만 가능).'
+				: '테라포밍 스텝을 구매한 상태에서는 1스텝 이상 소모되는 행성에만 광산을 지을 수 있습니다.');
 		}
 		return false;
 	}

@@ -158,7 +158,7 @@ function pendingMatcher(key: string, entries: any[], used: Set<any>): { e: any; 
 				let s1: any = g;
 				for (const pr of (okAll ? preds : [])) {
 					fk[1]++;
-					const opts = generateMoves(s1, o.playerId); const yi = opts.findIndex(pr);
+					const opts = generateMoves(s1, o.playerId, { allowWastedSteps: true }); const yi = opts.findIndex(pr);
 					if (yi < 0) { s1 = null; break; }
 					const nx = await tryApply(s1, o.playerId, opts[yi]); if (!nx) { s1 = null; break; }
 					fk[0]++; st.free++;
@@ -170,7 +170,7 @@ function pendingMatcher(key: string, entries: any[], used: Set<any>): { e: any; 
 				if (!okAll) fk[1]++;
 				if (s1 && s1 !== g) { gm = s1; po = null; }
 			}
-			const options = po?.options.length ? po.options : generateMoves(gm, o.playerId);
+			const options = po?.options.length ? po.options : generateMoves(gm, o.playerId, { allowWastedSteps: true });
 			const y = options.findIndex(mt.pred);
 			const k = (st.byKind[mt.kind] ??= [0, 0]); k[1]++; st.labeled++;
 			if (y >= 0) { k[0]++; st.inOptions++; } else continue;

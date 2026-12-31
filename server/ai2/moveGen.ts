@@ -17,8 +17,8 @@ import { BotLogic } from '../ai/bot';
 import { FederationPlanner } from '../ai/federationPlanner';
 import { StateCloner } from '../ai/stateCloner';
 import { stripHeavy } from './headlessDriver';
-import { ServerGameState, pendingStepsForbidMine, upgradeRejectReason, researchRejectReason, techActionRejectReason, getLegalEclipseAsteroidMineTileIds } from '../gameState';
-import { getRange, getDistance, ALL_BONUS_TILES, getTerraformCost, getTerraformStepsForFaction, getGaiaBaseQic, getFederationEntries, SHIP_TECH_TILES } from '@shared/gameConfig';
+import { ServerGameState, getStructureCount, pendingStepsForbidMine, upgradeRejectReason, researchRejectReason, techActionRejectReason, getLegalEclipseAsteroidMineTileIds } from '../gameState';
+import { getRange, getDistance, ALL_BONUS_TILES, getTerraformCost, getTerraformStepsForFaction, getGaiaBaseQic, getFederationEntries, SHIP_TECH_TILES, BUILDING_LIMITS } from '@shared/gameConfig';
 import type { ResearchTrack, HexTile } from '@shared/gameConfig';
 
 const TRACKS: ResearchTrack[] = ['terraforming', 'navigation', 'artificialIntelligence', 'gaiaProject', 'economy', 'science'];
@@ -69,18 +69,22 @@ function federationMoves(game: ServerGameState, pid: string): any[] {
 	return res;
 }
 
-/** 일반 광산 수(메인 액션 또는 메인 뒤 보류된 테라포밍 스텝·무료 광산 해소에 공용) */
-export function mineMoves(game: ServerGameState, pid: string): BotAction[] {
+/** 일반 광산 수(메인 액션 또는 메인 뒤 보류된 테라포밍 스텝·무료 광산 해소에 공용)
+ *  cashQicOnly: 변환으로 만들 QIC(발타크 포머·하드시 할라 4C)를 세지 않는다 = 변환 없이 지금 바로 지을 수 있는 칸만. */
+export function mineMoves(game: ServerGameState, pid: string, opts: { cashQicOnly?: boolean } = {}): BotAction[] {
 	const p: any = game.players[pid];
 	const out: BotAction[] = [];
+	// [2026-12-31] 광산 8개 한도 — 전엔 안 봐서, 한도가 찬 봇이 지을 수 있다고 보고 삽을 사고 버렸다
+	if (getStructureCount(game, pid, 'mine') >= BUILDING_LIMITS.mine) return out;
 	const ore = p.ore ?? 0, cr = p.credits ?? 0, qic = p.qic ?? 0;
 	const anchors = myAnchors(game, pid);
-	const range = getRange(p.research?.navigation ?? 0) + (p.tempRangeBonus || p.rangeBonusActive ? 3 : 0) + (p.gleensNavBonusActive ? 2 : 0);
+	// navigationBonus = 우주선 기술 'Nav+1'(서버 executeBuildMine과 같은 식 — 전엔 빠져 있었다)
+	const range = getRange(p.research?.navigation ?? 0) + (p.navigationBonus ?? 0) + (p.tempRangeBonus || p.rangeBonusActive ? 3 : 0) + (p.gleensNavBonusActive ? 2 : 0);
 	// 광산(일반·가이아·소행성): 빈 행성. 지금 자원으로 낼 수 있는 비용만(광석=1+테라포밍, QIC=사거리+가이아 기본) — 변환이 필요하면
 	//   변환(프리액션 수) 뒤 상태에서 합법이 된다. 비용 공식은 상한 근사, 최종 판정은 서버.
 	const tfCost = getTerraformCost(p.research?.terraforming ?? 0);
 	const freeSteps = p.pendingTerraformSteps ?? 0;
-	const qicAvail = qic + (p.faction === 'bal_tak' ? (p.gaiaformers ?? 0) : 0) + (p.faction === 'hadsch_hallas' ? Math.floor(cr / 4) : 0);
+	const qicAvail = opts.cashQicOnly ? qic : qic + (p.faction === 'bal_tak' ? (p.gaiaformers ?? 0) : 0) + (p.faction === 'hadsch_hallas' ? Math.floor(cr / 4) : 0);
 	const baseRange = range;
 	for (const t of game.map) {
 		if (t.ownerId || t.structure || !t.type || SHIP_TYPES.has(t.type)) continue;
@@ -268,8 +272,36 @@ function freeActionMoves(game: ServerGameState, pid: string): BotAction[] {
 	return out;
 }
 
-/** 현재 차례 플레이어의 의사-합법 수 전체(메인 전: 메인 액션+프리액션 / 메인 후: end_turn+프리액션). */
-export function generateMoves(game: ServerGameState, pid: string, opts: { freeActions?: boolean } = {}): BotAction[] {
+/** 테라포밍 스텝(삽)을 사는 수인가 — 받는 스텝 수·드는 돈·메인 액션 소모 여부. 아니면 null. */
+export function stepPurchase(game: ServerGameState, pid: string, m: BotAction): { steps: number; credits: number; main: boolean } | null {
+	const q: any = m.params ?? {};
+	if (m.type === 'use_power_action') return q.actionId === 'gain-1-step' ? { steps: 1, credits: 0, main: true } : q.actionId === 'gain-2-steps' ? { steps: 2, credits: 0, main: true } : null;
+	if (m.type === 'use_bonus_action') return q.actionId === 'terraform_step' ? { steps: 1, credits: 0, main: false } : null;
+	if (m.type === 'use_special_action') return q.actionId === 'space_giants-2tf' ? { steps: 2, credits: 0, main: false }
+		: q.actionId === 'tinkeroid-1tf-mine' ? { steps: 1, credits: 0, main: false } : q.actionId === 'tinkeroid-3tf-mine' ? { steps: 3, credits: 0, main: false } : null;
+	if (m.type === 'use_ship_action' && q.actionIndex === 3 && game.map.find(t => t.id === q.shipTileId)?.type === 'ship_tf_mars') return { steps: 1, credits: 3, main: false };
+	return null;
+}
+
+/**
+ * [사용자 제보 2026-12-31 "2삽 파워 액션 하고 광산 안 짓고 턴이 넘어감"] 삽을 산 직후 자원으로 실제 광산을 지을 칸이 있는가.
+ *   신경망 봇은 지을 곳(광석·돈·사거리·맞는 행성)이 없어도 삽을 사서 버렸다(2026-10~12 실전: 파워 액션 삽 699건 중 44건, TF마스 3C는 31%).
+ *   뒤이은 건설을 맡는 코드와 같은 판정을 쓴다 — 파워 액션은 메인 액션을 소모해 기존 봇(findBuildActionsWithPendingSteps)이 짓고,
+ *   나머지(보너스·TF마스·종족 특수)는 신경망이 mineMoves에서 이어 짓는다. 변환이 필요하면 변환(프리 액션)을 먼저 한 뒤 후보로 열린다.
+ */
+function canUseSteps(game: ServerGameState, pid: string, buy: { steps: number; credits: number; main: boolean }): boolean {
+	const p: any = game.players[pid];
+	const steps0 = p.pendingTerraformSteps, cr0 = p.credits;
+	p.pendingTerraformSteps = (steps0 ?? 0) + buy.steps;
+	p.credits = (cr0 ?? 0) - buy.credits;
+	try {
+		return (buy.main ? (BotLogic as any).findBuildActionsWithPendingSteps(game, pid) : mineMoves(game, pid, { cashQicOnly: true })).length > 0;
+	} finally { p.pendingTerraformSteps = steps0; p.credits = cr0; }
+}
+
+/** 현재 차례 플레이어의 의사-합법 수 전체(메인 전: 메인 액션+프리액션 / 메인 후: end_turn+프리액션).
+ *  allowWastedSteps: 지을 곳 없는 삽 구매도 후보에 남긴다 — 사람이 실제로 둔 수를 라벨로 찾는 학습 데이터·커버리지 점검용. */
+export function generateMoves(game: ServerGameState, pid: string, opts: { freeActions?: boolean; allowWastedSteps?: boolean } = {}): BotAction[] {
 	if (game.currentPhase !== 'main') return [];
 	if (game.turnOrder[game.currentPlayerIndex] !== pid || game.players[pid]?.hasPassed) return [];
 	let moves = game.hasDoneMainAction ? [{ type: 'end_turn', params: {} } as BotAction] : mainActionMoves(game, pid);
@@ -277,7 +309,20 @@ export function generateMoves(game: ServerGameState, pid: string, opts: { freeAc
 	//   지을 곳이 있으면 광산만 후보(다른 메인 액션은 스텝을 버린다). 실전 기오덴 판: 신경망이 +2 스텝 뒤 광산 없이 패스.
 	if (!game.hasDoneMainAction && ((game.players[pid] as any)?.pendingTerraformSteps ?? 0) > 0) {
 		const mines = moves.filter(m => m.type === 'build_mine');
+		// [2026-12-31] 변환(프리 액션)도 막는다 — 삽을 산 뒤 광석을 토큰으로 바꿔 못 짓게 되던 문제. 변환이 필요하면 삽을 사기 전에 한다.
+		//   변환해야만 지을 수 있는 상태(발타크 포머→QIC 등)면 변환을 남긴다.
+		const now = opts.allowWastedSteps ? [] : mineMoves(game, pid, { cashQicOnly: true });
+		if (now.length) return now;
 		if (mines.length) moves = mines;
+	}
+	if (!game.hasDoneMainAction && !opts.allowWastedSteps) {
+		const memo = new Map<string, boolean>();
+		moves = moves.filter(m => {
+			const buy = stepPurchase(game, pid, m); if (!buy) return true;
+			const key = `${buy.steps}|${buy.credits}|${buy.main}`;
+			let ok = memo.get(key); if (ok === undefined) memo.set(key, ok = canUseSteps(game, pid, buy));
+			return ok;
+		});
 	}
 	if (opts.freeActions !== false) moves.push(...freeActionMoves(game, pid));
 	const seen = new Set<string>(); const outM: BotAction[] = [];
