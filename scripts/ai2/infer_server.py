@@ -8,10 +8,10 @@ import json, sys, os
 import numpy as np, torch
 sys.path.insert(0, os.path.dirname(__file__))
 torch.set_num_threads(int(os.environ.get('AI2_TORCH_THREADS', '1')))
-from model_def import Net, C, H, W, FLAT, MOVE  # noqa: E402
+from model_def import load_net, C, H, W, FLAT, MOVE  # noqa: E402
 
-ck = torch.load(sys.argv[1], map_location='cpu')
-net = Net(); net.load_state_dict(ck['state_dict']); net.eval()
+
+net = load_net(sys.argv[1])
 GRID = C * H * W
 
 def batch(items):

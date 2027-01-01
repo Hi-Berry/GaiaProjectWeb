@@ -16,7 +16,9 @@ import { ServerGameState } from '../gameState';
 import { getPlayerFlag } from '../ai/variant';
 import { prepareHeadless } from './headlessDriver';
 import { generateMoves, generatePendingOptions } from './moveGen';
-import { puctPolicy, newPuctStats } from './puct';
+import { puctPolicy, newPuctStats, fedMemo, SearchReport } from './puct';
+import { rolloutSelect, ROLLOUT_DEFAULTS } from './rollout';
+import { FederationPlanner } from '../ai/federationPlanner';
 import { OnnxNet } from './onnxNet';
 
 let net: OnnxNet | null = null;
@@ -33,6 +35,13 @@ const getValueNet = (): OnnxNet | null => {
 	if (p === 'none') return null;
 	if (!valueNet) valueNet = new OnnxNet(path.resolve(process.cwd(), p));
 	return valueNet;
+};
+
+/** [2027-01-01] 굴려서 고르기(rollout.ts) — 기본 켬(사용자 승인 2027-01-01), AI2_ROLLOUT=0 이면 끔(탐색만 400회). AI2_ROLL_MODELS = 번갈아 이어 둘 정책 모델(쉼표). AI2_ROLL_SIMS = 굴리기 전 탐색 횟수(100). */
+let rollNets: OnnxNet[] | null = null;
+const getRollNets = (): OnnxNet[] | null => {
+	if (process.env.AI2_ROLLOUT === '0') return null;
+	return rollNets ??= (process.env.AI2_ROLL_MODELS || ['v4h10e', 'v4h15e', 'v4h14e', 'v4h13r'].map(m => `server/ai2/models/ai2_${m}.onnx`).join(',')).split(',').filter(Boolean).map(m => new OnnxNet(path.resolve(process.cwd(), m.trim())));
 };
 
 /** 이 좌석이 새 AI 좌석인가(실험 플래그 — 재시작 뒤엔 저장된 liveVariant로 복원) */
@@ -54,7 +63,7 @@ function decidable(game: ServerGameState, pid: string): boolean {
 	return !generatePendingOptions(game, pid);
 }
 
-export interface Ai2LiveResult { action: BotAction | null; ms: number; sims: number; options: number; reason?: string }
+export interface Ai2LiveResult { action: BotAction | null; ms: number; sims: number; options: number; reason?: string; rolls?: number; rollChanged?: boolean }
 
 /** 메인 액션 결정. action=null이면 호출부가 기존 봇으로 폴백. */
 /** maxMs: 이번 결정의 탐색 시간 상한(botHandler가 턴 예산에서 계산). 없으면 AI2_MAX_MS(30초). */
@@ -77,8 +86,25 @@ export async function ai2LiveDecide(game: ServerGameState, pid: string, excludeK
 		if (((g.players[pid] as any)?.pendingTerraformSteps ?? 0) > 0 && !options.some(m => m.type === 'build_mine')) return { action: null, ms: Date.now() - t0, sims: 0, options: 0, reason: 'steps-no-mine' };
 		if (!options.length) return { action: null, ms: Date.now() - t0, sims: 0, options: 0, reason: 'no-options' };
 		const st = newPuctStats();
-		const policy = puctPolicy(n, st, { sims: Number(process.env.AI2_SIMS || 400), maxMs: maxMs ?? Number(process.env.AI2_MAX_MS || 30000), valueNet: vn ?? undefined, earlyStop: process.env.AI2_EARLY_STOP !== '0' });
+		// [2026-11-23 실험] AI2_OPP_HUMAN=1: 탐색 안에서 사람 좌석의 메인 결정을 기존 봇 대신 정책망(사람 흉내) 최고 확률 수로 예측. 기본 끔.
+		const humanSeats = new Set(game.turnOrder.filter(id => id !== pid && !(game.botPlayerIds ?? []).includes(id)));
+		const opp = process.env.AI2_OPP_HUMAN === '1' && humanSeats.size ? { net: n, seats: humanSeats } : undefined;
+		const cap = maxMs ?? Number(process.env.AI2_MAX_MS || 30000);
+		let rn = getRollNets(); let rep: Parameters<SearchReport>[0] | null = null;
+		if (rn) { try { for (const x of rn) await x.ready(); } catch { rn = null; } } // 굴림 모델이 없으면 탐색만
+		const policy = puctPolicy(n, st, { sims: rn ? Number(process.env.AI2_ROLL_SIMS || 100) : Number(process.env.AI2_SIMS || 400), maxMs: rn ? Math.floor(cap * 0.45) : cap, onSearch: rn ? x => { rep = x; } : undefined, valueNet: vn ?? undefined, earlyStop: process.env.AI2_EARLY_STOP !== '0', opp });
 		const action = await policy(g, { kind: 'main', playerId: pid, options });
+		const report = rep as Parameters<SearchReport>[0] | null;
+		if (rn && action && report) {
+			// 탐색에 쓰고 남은 시간(상한의 95%까지)으로 굴린다. 실패해도 탐색이 고른 수는 그대로 쓴다.
+			const prev = FederationPlanner.memo; FederationPlanner.memo = fedMemo;
+			try {
+				g.botPlayerIds = [...g.turnOrder];
+				const x = await rolloutSelect(g, report, rn, vn, { ...ROLLOUT_DEFAULTS, horizon: vn ? ROLLOUT_DEFAULTS.horizon : 0 }, t0 + cap * 0.95);
+				if (x) return { action: x.move, ms: Date.now() - t0, sims: st.sims, options: options.length, rolls: x.rollouts, rollChanged: x.changed };
+			} catch (e) { console.error('[AI2] 굴림 실패 — 탐색 선택 사용:', (e as Error).message); } finally { FederationPlanner.memo = prev; }
+			return { action, ms: Date.now() - t0, sims: st.sims, options: options.length, rolls: 0 };
+		}
 		return { action, ms: Date.now() - t0, sims: st.sims, options: options.length, reason: action ? undefined : 'no-pick' };
 	} catch (e) {
 		return { action: null, ms: Date.now() - t0, sims: 0, options: 0, reason: `error: ${(e as Error).message}` };

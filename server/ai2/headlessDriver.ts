@@ -268,6 +268,8 @@ export async function step(game: ServerGameState, policy: Policy, stats: DriverS
 			const keys = ownPendingKeys(game, pid).join('+');
 			const fix = await BotLogic.getNextMove(game, pid, true);
 			if (fix && fix.type !== 'end_turn' && await applyAction(game, pid, fix)) { bump(stats, `post:${keys}`); stats.actionsApplied++; return { done: false }; }
+			// 광산 8개 한도면 서버가 무료 광산 대기를 풀면서 거부를 돌려준다 → 보류가 바뀌었으면 막힌 게 아니니 계속 진행(실제 서버는 재선택으로 턴 종료)
+			if (ownPendingKeys(game, pid).join('+') !== keys) { bump(stats, `cleared:${keys}`); return { done: false }; }
 			// 트왈 연방 재수령: 기존 봇 점수가 전부 0 이하면 보상을 못 골라(null) 막힌다 → 보유 연방 보상 중 서버가 받는 첫 것
 			if ((game as any).pendingTwilightFederation?.playerId === pid) {
 				for (const f of getFederationEntries(game.players[pid])) {

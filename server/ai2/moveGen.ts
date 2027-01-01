@@ -174,6 +174,7 @@ function mainActionMoves(game: ServerGameState, pid: string): BotAction[] {
 	}
 	// 연구
 	for (const tr of TRACKS) if (!researchRejectReason(game, pid, tr)) out.push({ type: 'advance_research', params: { trackId: tr } });
+	out.push(...nevlasFueledResearch(game, pid));
 	// 파워 액션(번으로 채울 수 있는 만큼까지 허용 — 번은 프리액션 수로 따로 있지만 서버가 자동 번하지 않으므로 p3 기준)
 	for (const a of (game.powerActions ?? []) as any[]) {
 		if (a.isUsed) continue;
@@ -282,6 +283,22 @@ function freeActionMoves(game: ServerGameState, pid: string): BotAction[] {
 	if (p.faction === 'bal_tak' && (p.gaiaformers ?? 0) > 0) out.push({ type: 'bal_tak_gaiaformer_to_qic', params: {} });
 	void cr;
 	return out;
+}
+
+/**
+ * [사용자 2026-12-31] 네블라스: 지식이 1~2 모자라면 3그릇 토큰을 그만큼 지식으로 바꾸고(1P→포머 칸+1K, 토큰은 다음 라운드에 돌아옴) 바로 연구하는 묶음 수.
+ *   변환만 따로 후보로 두면 신경망이 거의 안 쓴다(재학습해도 496번 중 1번). 사람은 이 변환 뒤 연구 131번 중 115번이 지식 2~3에서 1~2만 채운 경우라
+ *   같은 조건으로만 낸다(기존 봇 advanceResearchAction 과도 같은 조건). 쓸지 말지는 탐색이 다른 수와 비교해 정한다.
+ */
+function nevlasFueledResearch(game: ServerGameState, pid: string): BotAction[] {
+	const p: any = game.players[pid];
+	const k0 = p.knowledge, gap = 4 - (k0 ?? 0);
+	if (p.faction !== 'nevlas' || gap < 1 || gap > 2 || (p.power3 ?? 0) < gap) return [];
+	const preActions: BotAction[] = Array.from({ length: gap }, () => ({ type: 'convert_resource' as const, params: { type: '1power-to-1k-gaiaformer' } }));
+	p.knowledge = 4; // 변환 뒤 상태로 판정(지식 말고 다른 거부 사유는 그대로)
+	try {
+		return TRACKS.filter(tr => !researchRejectReason(game, pid, tr)).map(tr => ({ type: 'advance_research', params: { trackId: tr }, preActions } as BotAction));
+	} finally { p.knowledge = k0; }
 }
 
 /** 테라포밍 스텝(삽)을 사는 수인가 — 받는 스텝 수·드는 돈·메인 액션 소모 여부. 아니면 null. */

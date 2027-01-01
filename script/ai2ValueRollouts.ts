@@ -31,6 +31,11 @@ const outDir = opt('--out', 'data/ai2/vroll');
 //   기존 봇 굴림 목표(vnet1)는 예측은 정확해졌지만 '봇이 이어 둘 때' 가치라 대결이 나빠졌다(−5.2).
 const rollMode = opt('--roll', 'bot');
 const rollNet = rollMode === 'net' || rollMode === 'netv' ? new OnnxNet(opt('--model', 'server/ai2/models/ai2_v4h6.onnx')) : null;
+// [2027-01-01] --model2 <onnx>: 형제 묶음을 실력이 비슷한 다른 모델로도 굴려 vt3 — 목표가 '이어 두는 모델의 버릇'인지 후보의 가치인지 확인용(--retest와 함께).
+const rollNet2 = args.includes('--model2') ? new OnnxNet(opt('--model2', '')) : null;
+let curNet = rollNet;
+// [2027-01-01] --rollModels a.onnx,b.onnx,…: 형제 굴림 i번째를 i번째 모델이 이어 둔다 — 한 모델의 버릇(재현되는 형제 차이의 ~60%)을 평균으로 상쇄.
+const rollNets = args.includes('--rollModels') ? opt('--rollModels', '').split(',').filter(Boolean).map(m => new OnnxNet(m)) : [];
 // --roll netv --valueModel <onnx>: 정책 상위 5수를 가치 모델로 1수 앞보기(이어 두는 쪽을 더 강하게 — 다음 반복)
 const rollValue = rollMode === 'netv' ? new OnnxNet(opt('--valueModel', 'server/ai2/models/ai2_vnet2.onnx')) : null;
 // [2026-11-09 형제 비교] --siblings K: 표본 국면에서 메인 결정 좌석의 정책 상위 K개 합법 수를 각각 둬 보고, 탐색과 똑같이
@@ -49,7 +54,7 @@ const gst = newSearchStats();
 const epsPolicy = (e: number): Policy => async (game, d) => {
 	if (rollNet && d.options && d.kind === 'main' && game.currentPhase === 'main') {
 		if (rnd() < e) { const o = d.options.filter(m => m.type !== 'pass_round'); if (o.length) return o[Math.floor(rnd() * o.length)]; }
-		return (rollValue ? valueGreedyPolicy(rollNet, rollValue, gst, 5) : greedyPolicy(rollNet, gst))(game, d);
+		return (rollValue ? valueGreedyPolicy(curNet, rollValue, gst, 5) : greedyPolicy(curNet as any, gst))(game, d);
 	}
 	if (d.kind === 'main' && game.currentPhase === 'main' && rnd() < e) {
 		const cands = BotLogic.getCandidateMoves(game, d.playerId).filter(c => c.type !== 'end_turn' && c.type !== 'pass_round');
@@ -137,10 +142,11 @@ class Sample { constructor(public g: ServerGameState) {} }
 				try {
 					for (let i = 0; i < R; i++) {
 						const c = prepareHeadless(kd.leaf);
+						if (rollNets.length && curNet !== rollNet2) curNet = rollNets[i % rollNets.length];
 						const r = await runToEnd(c, epsPolicy(eps), { botParity: true, maxSteps: 4000, ai2Seats: new Set(c.turnOrder) });
 						if (r.ended) a.push(margins(r.scores as Record<string, number>)[sp.pid]);
 					}
-				} finally { Math.random = mr; }
+				} finally { Math.random = mr; if (rollNets.length) curNet = rollNet; }
 				return a;
 			};
 			const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / a.length;
@@ -150,8 +156,13 @@ class Sample { constructor(public g: ServerGameState) {} }
 				const mu = mean(a);
 				let vt2: number | undefined;
 				if (RETEST) { const b = await rollKid(kd, (seedBase * 31 + 999983) >>> 0); if (!b.length) continue; vt2 = Math.round(mean(b) / 50 * 1000) / 1000; }
+				let vt3: number | undefined;
+				if (rollNet2) {
+					curNet = rollNet2;
+					try { const b = await rollKid(kd, (seedBase * 17 + 777767) >>> 0); if (!b.length) continue; vt3 = Math.round(mean(b) / 50 * 1000) / 1000; } finally { curNet = rollNet; }
+				}
 				const e = encodeState(kd.leaf, sp.pid);
-				rows.push({ g: gid, p: sp.pid, r: kd.leaf.roundNumber, y: 0, vo: 1, vt: Math.round(mu / 50 * 1000) / 1000, n: a.length, sg, sk: ki, vt2, sp: Math.round(kd.p * 1000) / 1000,
+				rows.push({ g: gid, p: sp.pid, r: kd.leaf.roundNumber, y: 0, vo: 1, vt: Math.round(mu / 50 * 1000) / 1000, n: a.length, sg, sk: ki, vt2, vt3, sp: Math.round(kd.p * 1000) / 1000,
 					flat: sparse(e.flat), grid: sparse(e.grid), moves: [{ f: [[], []], c: -1, k: '-' }] });
 			}
 			if (rows.length < 2) continue;

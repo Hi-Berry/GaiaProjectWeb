@@ -6102,8 +6102,13 @@ export class BotLogic {
                 dist;
             return { tileId: t.id, score, affordable };
         };
+        // [버그수정 2026-12-31] 서버(executeBuildMine 무료 광산 분기)가 거부하는 칸은 후보에서 뺀다: 남의 포머·아직 안 익은 내 포머 칸, 포머 없는 소행성.
+        //   전엔 남의 포머가 익은 가이아 칸을 골라 거부 → 대기가 안 풀려 최대 20초 멈춘 뒤 강제 스킵(무료 광산 유실)될 수 있었다.
+        const serverRejects = (t: HexTile) =>
+            (t.hasGaiaformer && ((t.gaiaformerOwnerId != null && t.gaiaformerOwnerId !== playerId) || !player.pendingGaiaformerTiles?.includes(t.id)))
+            || (t.type === 'asteroid' && getEffectiveGaiaformers(player) < 1);
         const all = game.map
-            .filter(t => !forbidden.has(t.type || '') && !t.ownerId && t.structure === null)
+            .filter(t => !forbidden.has(t.type || '') && !t.ownerId && t.structure === null && !serverRejects(t))
             .map(scoreTile)
             .sort((a, b) => b.score - a.score);
         const affordableList = all.filter(c => c.affordable);

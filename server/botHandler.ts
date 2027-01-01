@@ -623,10 +623,10 @@ async function doBotTurn(io: SocketIOServer, game: ServerGameState): Promise<voi
         // [2026-10-23] 실전 기록: 결정 수·평균 시간·평균 탐색 횟수·폴백 사유 — Supabase 게임 기록(players[].ai2Stats)으로 올라간다
         if (r.reason !== 'not-decidable') {
             const p: any = player; const st = (p.ai2Stats ??= { n: 0, ms: 0, sims: 0, maxMs: 0, lowSims: 0, fallback: {} as Record<string, number> });
-            if (r.action) { st.n++; st.ms += r.ms; st.sims += r.sims; st.maxMs = Math.max(st.maxMs, r.ms); if (r.sims < 100) st.lowSims++; }
+            if (r.action) { st.n++; st.ms += r.ms; st.sims += r.sims; st.maxMs = Math.max(st.maxMs, r.ms); if (r.sims < 100) st.lowSims++; if (r.rolls != null) { st.rolls = (st.rolls ?? 0) + r.rolls; if (!r.rolls) st.noRoll = (st.noRoll ?? 0) + 1; if (r.rollChanged) st.rollChanged = (st.rollChanged ?? 0) + 1; } }
             else { const k = String(r.reason ?? 'unknown').slice(0, 40); st.fallback[k] = (st.fallback[k] ?? 0) + 1; }
         }
-        if (r.reason !== 'not-decidable') log(`Bot ${player.name} [AI2] ${r.action ? r.action.type : `fallback(${r.reason})`} · ${r.ms}ms · sims ${r.sims} · 후보 ${r.options} · 상한 ${decisionCap}ms · 이번 턴 ${Math.round(tb.used / 1000)}초`, 'game', game.id);
+        if (r.reason !== 'not-decidable') log(`Bot ${player.name} [AI2] ${r.action ? r.action.type : `fallback(${r.reason})`} · ${r.ms}ms · sims ${r.sims}${r.rolls != null ? ` · 굴림 ${r.rolls}${r.rollChanged ? '(바꿈)' : ''}` : ''} · 후보 ${r.options} · 상한 ${decisionCap}ms · 이번 턴 ${Math.round(tb.used / 1000)}초`, 'game', game.id);
         action = r.action;
         actionFromAi2 = !!r.action;
         // [2026-11-10] 생각하는 동안 차례·상태가 바뀌었으면(다른 루프가 진행·강제 스킵 등) 이 결과는 낡았다 — 두지 말고 새로 판단

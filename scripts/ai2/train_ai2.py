@@ -26,6 +26,7 @@ ap.add_argument('--result-weight', type=float, default=0.0, help='사람 행 정
 ap.add_argument('--elo-weight', default='', help='사람 행 정책 가중을 실력 점수 파일(scripts/ai2/playerElo.mjs)로: clip(1 + (elo−1500)/150, 0.3, 1.8), 8판 미만은 1')
 ap.add_argument('--val-starts', default='', help='검증 시작 상태 목록 고정(JSON) — 반복 간 같은 기준으로 비교하고 대결 시작 상태가 학습에 새지 않게')
 ap.add_argument('--sib-weight', type=float, default=0.0, help='[2026-11-09 형제 비교] sg(같은 국면에서 둔 후보별 잎) 묶음 안에서 (예측−묶음 평균)이 (목표−묶음 평균)을 맞추게 하는 손실 가중 — 탐색이 실제로 쓰는 후보 간 차이')
+ap.add_argument('--pool', action='store_true', help='[2027-01-01] 가치에 좌석별 건물 칸 모음 가지 추가(model_def)')
 ap.add_argument('--device', default='cpu')  # MPS는 torch 2.0에서 gather 경로 Bus error(실측) — CPU 기본
 args = ap.parse_args()
 random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)
@@ -118,7 +119,7 @@ print(f"결정 {len(rows)} (train {len(tr)} / val {len(va)}) · 시작상태 {le
 # 검증 시작 상태 목록 저장 — 대결(script/ai2Match.ts --starts)은 학습에 안 쓴 시작 상태로만
 os.makedirs(os.path.dirname(args.out) or '.', exist_ok=True)
 json.dump(sorted(val_g), open(args.out.replace('.pt', '.val_starts.json'), 'w'))
-torch.set_num_threads(max(1, os.cpu_count() or 1))
+torch.set_num_threads(int(os.environ.get('AI2_TRAIN_THREADS', 0)) or max(1, os.cpu_count() or 1))
 
 print(f'로드 {time.time() - t_load:.0f}s', flush=True)
 def batchify(rs, dev):
@@ -152,9 +153,9 @@ def batchify(rs, dev):
     return [t.to(dev) for t in out]
 
 dev = args.device
-net = Net().to(dev)
+net = Net(pool=args.pool).to(dev)
 if args.init:
-    net.load_state_dict(torch.load(args.init, map_location='cpu')['state_dict']); print('이어 학습:', args.init, flush=True)
+    net.load_state_dict(torch.load(args.init, map_location='cpu')['state_dict'], strict=not args.pool); print('이어 학습:', args.init, flush=True)
 opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-4)
 def evaluate(rs):
     """정책 지표는 정책 행만, 가치 지표는 실제 최종 결과(vout) 기준 — 학습 목표(q 혼합)와 무관하게 비교 가능."""

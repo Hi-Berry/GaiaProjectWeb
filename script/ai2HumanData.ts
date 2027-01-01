@@ -6,6 +6,9 @@
  *  라벨을 합법 수 생성기 선택지(generateMoves)에 맞춘다 — 못 맞추면 y = -1(집계만).
  *  프리액션은 라벨로 쓰지 않는다(턴 시작 상태 → 그 턴의 메인 의도). 게임 끝: 좌석별 최종 점수 + 이름(실력 가중용).
  *  사용: PORT=5191 npx tsx script/ai2HumanData.ts --out data/ai2/human
+ *  --nevlasK [2026-12-31]: 네블라스가 메인 전에 1파워→포머+1지식 변환을 한 턴만 프리 액션을 따라가, 그 변환 결정만 라벨로 추가(kind 'free').
+ *    이 수는 프리 액션이라 --mainOnly 학습엔 안 들어가고, 모든 프리 액션 학습(v4h12f)은 약해졌기 때문.
+ *  --shard i --shards n: 판을 나눠 동시에 추출
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -121,12 +124,13 @@ function pendingMatcher(key: string, entries: any[], used: Set<any>): { e: any; 
 
 (async () => {
 	fs.mkdirSync(outDir, { recursive: true });
-	const outPath = path.join(outDir, `human_${Date.now()}.jsonl.gz`);
+	const shard = Number(opt('--shard', '0')), shards = Number(opt('--shards', '1')), nevlasK = args.includes('--nevlasK');
+	const outPath = path.join(outDir, `human_${Date.now()}_s${shard}.jsonl.gz`);
 	const gz = zlib.createGzip({ level: 6 }); const ws = fs.createWriteStream(outPath); gz.pipe(ws);
 	const write = (o: any) => gz.write(JSON.stringify(o) + '\n');
 	const hg = new Map(fs.readdirSync('data/human-games').map(f => [f.replace(/^\d{4}-\d{2}-\d{2}_/, '').replace('.json', ''), f]));
 	const st = { games: 0, noJournal: 0, states: 0, labeled: 0, inOptions: 0, pending: 0, free: 0, byKind: {} as Record<string, [number, number]>, noMain: 0 };
-	for (const f of fs.readdirSync('data/human-states').sort()) {
+	for (const f of fs.readdirSync('data/human-states').sort().filter((_, i) => i % shards === shard)) {
 		const gid = f.replace(/^\d{4}-\d{2}-\d{2}_/, '').replace('.jsonl', '');
 		const hf = hg.get(gid);
 		if (!hf) { st.noJournal++; continue; }
@@ -150,7 +154,9 @@ function pendingMatcher(key: string, entries: any[], used: Set<any>): { e: any; 
 			if (!mt) { st.noMain++; continue; }
 			let po = generatePendingOptions(g, o.playerId);
 			let gm: any = g; // 메인 액션을 라벨할 상태(--free면 사람 프리 액션을 차례로 적용한 뒤)
-			if (args.includes('--free') && !po?.options.length) {
+			const kTurn = nevlasK && g.players[o.playerId]?.faction === 'nevlas'
+				&& entries.some(x => x.timestamp < mainE.timestamp && FREE_ACTION(x) && /1P → Gaiaformer/.test(String(x.details ?? '')));
+			if ((args.includes('--free') || kTurn) && !po?.options.length) {
 				const pre = journalAll.filter(x => x.playerId === o.playerId && x.timestamp >= o.ts && x.timestamp < mainE.timestamp && FREE_ACTION(x));
 				const preds: Pred[] = []; let okAll = true;
 				for (const x of pre) { const ps = freePreds(x); if (!ps) { okAll = false; break; } preds.push(...ps); }
@@ -161,7 +167,9 @@ function pendingMatcher(key: string, entries: any[], used: Set<any>): { e: any; 
 					const opts = generateMoves(s1, o.playerId, { allowWastedSteps: true }); const yi = opts.findIndex(pr);
 					if (yi < 0) { s1 = null; break; }
 					const nx = await tryApply(s1, o.playerId, opts[yi]); if (!nx) { s1 = null; break; }
-					fk[0]++; st.free++;
+					fk[0]++;
+					if (!args.includes('--free') && (opts[yi].params as any)?.type !== '1power-to-1k-gaiaformer') { s1 = nx; continue; } // --nevlasK: 변환 결정만
+					st.free++;
 					const ef = encodeState(s1, o.playerId); const sx = s1;
 					write({ g: gid, p: o.playerId, r: s1.roundNumber, y: yi, kind: 'free', name: hgame.players?.[o.playerId]?.name,
 						flat: sparse(ef.flat), grid: sparse(ef.grid), moves: opts.map(m => { const em = encodeMove(sx, o.playerId, m); return { f: sparse(em.flat), c: em.cell, k: moveKey(m) }; }) });

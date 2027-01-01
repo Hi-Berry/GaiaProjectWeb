@@ -12,10 +12,10 @@ except ImportError:
     import torch.onnx._internal.onnx_proto_utils as _u
     _u._add_onnxscript_fn = lambda model_bytes, custom_opsets: model_bytes
 sys.path.insert(0, os.path.dirname(__file__))
-from model_def import Net, C, H, W, FLAT, MOVE  # noqa: E402
+from model_def import load_net, C, H, W, FLAT, MOVE  # noqa: E402
 
 src, dst = sys.argv[1], sys.argv[2]
-net = Net(); net.load_state_dict(torch.load(src, map_location='cpu')['state_dict']); net.eval()
+net = load_net(src)
 B, K = 2, 5
 args = (torch.zeros(B, C, H, W), torch.zeros(B, FLAT), torch.zeros(B, K, MOVE), torch.full((B, K), -1, dtype=torch.long), torch.ones(B, K, dtype=torch.bool))
 os.makedirs(os.path.dirname(dst) or '.', exist_ok=True)

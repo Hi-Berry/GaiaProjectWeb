@@ -11,13 +11,26 @@ import { BotAction, BotLogic } from '../ai/bot';
 import { FederationPlanner } from '../ai/federationPlanner';
 import { ServerGameState } from '../gameState';
 import { step, newStats, botFastPolicy, Decision, Policy, fingerprint } from './headlessDriver';
-import { moveKey, tryApply } from './moveGen';
+import { moveKey, tryApply, generateMoves } from './moveGen';
 import type { Evaluator } from './onnxNet';
 
 class Stop { constructor(public d: Decision) {} }
 
+/** [2026-11-23] 탐색 안 상대 모델 — 지정 좌석(실전의 사람 좌석)의 메인 결정을 기존 봇 대신 정책망(사람 흉내) 최고 확률 합법 수로 예측. */
+export interface OppModel { net: Evaluator; seats: Set<string>; calls?: number }
+
+async function oppGreedy(om: OppModel, g: ServerGameState, pid: string): Promise<BotAction | null> {
+	const moves = generateMoves(g, pid);
+	if (!moves.length) return null;
+	om.calls = (om.calls ?? 0) + 1;
+	const [o] = await om.net.evaluate([{ game: g, pov: pid, moves }]);
+	const order = moves.map((m, i) => [o.priors[i], m] as const).sort((a, b) => b[0] - a[0]);
+	for (const [, m] of order.slice(0, 5)) if (await tryApply(g, pid, m)) return m;
+	return null;
+}
+
 /** 상대·자동 처리를 진행해 seat의 다음 메인 결정에서 멈춘다. 반환: 결정(선택지 포함) 또는 null(게임 끝/진행 불가). */
-export async function advanceToOwnMain(game: ServerGameState, seat: string, maxSteps = 2000): Promise<Decision | null> {
+export async function advanceToOwnMain(game: ServerGameState, seat: string, maxSteps = 2000, opp?: OppModel): Promise<Decision | null> {
 	const stats = newStats(); const seats = new Set([seat]);
 	const pol: Policy = async (g, d) => {
 		if (d.playerId === seat) {
@@ -26,6 +39,10 @@ export async function advanceToOwnMain(game: ServerGameState, seat: string, maxS
 			const bot = await BotLogic.getNextMove(g, d.playerId, true);
 			if (bot && d.options?.some(o => moveKey(o) === moveKey(bot))) return bot;
 			return d.options?.[0] ?? null;
+		}
+		if (opp?.seats.has(d.playerId) && d.kind === 'main' && g.currentPhase === 'main' && !g.hasDoneMainAction) {
+			const m = await oppGreedy(opp, g, d.playerId);
+			if (m) return m;
 		}
 		return botFastPolicy(g, d);
 	};
@@ -62,13 +79,14 @@ async function makeNode(net: Evaluator, state: ServerGameState, seat: string, d:
 	return { state, terminal: false, value, moves: d.options, priors: o.priors, N: d.options.map(() => 0), W: d.options.map(() => 0), child: d.options.map(() => undefined), visits: 0 };
 }
 
-export interface PuctStats { decisions: number; sims: number; expansions: number; illegal: number; ms: number; changedFromTop: number; depthMax: number; earlyStops?: number }
+export interface PuctStats { decisions: number; sims: number; expansions: number; illegal: number; ms: number; changedFromTop: number; depthMax: number; earlyStops?: number; pendingSearches?: number; pendingChanged?: number }
+const PENDING_SEARCH_KEYS = ['techTile', 'advTechCover', 'shipTechTrack', 'advTechTrack'];
 export const newPuctStats = (): PuctStats => ({ decisions: 0, sims: 0, expansions: 0, illegal: 0, ms: 0, changedFromTop: 0, depthMax: 0 });
 
 /** 탐색 결과 보고(자기 강화 데이터용): 루트 상태·선택지·방문 수·고른 수 */
-export type SearchReport = (r: { game: ServerGameState; seat: string; moves: BotAction[]; visits: number[]; pick: number; rootQ: number; rootValue: number }) => void;
+export type SearchReport = (r: { game: ServerGameState; seat: string; moves: BotAction[]; visits: number[]; pick: number; rootQ: number; rootValue: number; priors?: number[] }) => void;
 
-export function puctPolicy(net: Evaluator, st: PuctStats, opt: { sims?: number; cpuct?: number; maxChildren?: number; onSearch?: SearchReport; sampleUntilRound?: number; seed?: number; pendingNet?: boolean; pendingValue?: boolean; maxMs?: number; lite?: boolean; valueNet?: Evaluator; earlyStop?: boolean } = {}): Policy {
+export function puctPolicy(net: Evaluator, st: PuctStats, opt: { sims?: number; cpuct?: number; maxChildren?: number; onSearch?: SearchReport; sampleUntilRound?: number; seed?: number; pendingNet?: boolean; pendingValue?: boolean; maxMs?: number; lite?: boolean; valueNet?: Evaluator; earlyStop?: boolean; opp?: OppModel; pendingSearch?: { sims?: number; k?: number; keys?: string[] } } = {}): Policy {
 	const SIMS = opt.sims ?? 48, CP = opt.cpuct ?? 1.5, MAXC = opt.maxChildren ?? 12;
 	let rs = (opt.seed ?? 1) >>> 0 || 1; const rnd = () => ((rs = (rs * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
 	return async (game, d) => {
@@ -92,6 +110,24 @@ export function puctPolicy(net: Evaluator, st: PuctStats, opt: { sims?: number; 
 			}
 			if (applied.length === 1) return applied[0].m;
 		}
+		if (d.kind === 'pending' && opt.pendingSearch && d.options.length > 1 && (opt.pendingSearch.keys ?? PENDING_SEARCH_KEYS).includes(d.pendingKey ?? '')) {
+			// [2026-11-24] 기술 타일·트랙 선택을 탐색으로: 후보(정책 상위 k + 기존 봇 선택)를 루트 간선으로 두고 메인 결정과 같은 PUCT
+			//   (적용 → 내 다음 메인 결정까지 진행 → 가치망, 그 아래는 보통 탐색 트리). 실전 사람은 액션 타일·가이아·과학 트랙을 훨씬 많이 고른다.
+			const [o] = await net.evaluate([{ game, pov: d.playerId, moves: d.options }]);
+			const K = opt.pendingSearch.k ?? 6;
+			const idx = d.options.map((_, i) => i).sort((a, b) => o.priors[b] - o.priors[a]).slice(0, K);
+			const bot = await BotLogic.getNextMove(game, d.playerId, true);
+			const bi = bot ? d.options.findIndex(m => moveKey(m) === moveKey(bot)) : -1;
+			if (bi >= 0 && !idx.includes(bi)) idx.push(bi);
+			const cands = idx.map(i => d.options![i]);
+			const t0 = Date.now(); st.pendingSearches = (st.pendingSearches ?? 0) + 1;
+			const prevMemo = FederationPlanner.memo; if (process.env.AI2_FEDMEMO !== '0') FederationPlanner.memo = fedMemo;
+			try {
+				const pick = await searchMain(game, { ...d, options: cands }, d.playerId, t0, opt.pendingSearch.sims ?? SIMS, true);
+				if (pick) { if (bi >= 0 && moveKey(pick) !== moveKey(d.options[bi])) st.pendingChanged = (st.pendingChanged ?? 0) + 1; return pick; }
+			} finally { FederationPlanner.memo = prevMemo; }
+			if (bi >= 0) return d.options[bi];
+		}
 		if (d.kind !== 'main') { // 보류·리치는 기존 봇 선택
 			const bot = await BotLogic.getNextMove(game, d.playerId, true);
 			if (bot && d.options.some(o => moveKey(o) === moveKey(bot))) return bot;
@@ -103,19 +139,19 @@ export function puctPolicy(net: Evaluator, st: PuctStats, opt: { sims?: number; 
 		const prevMemo = FederationPlanner.memo; if (process.env.AI2_FEDMEMO !== '0') FederationPlanner.memo = fedMemo;
 		try { return await searchMain(game, d, seat, t0); } finally { FederationPlanner.memo = prevMemo; }
 	};
-	async function searchMain(game: ServerGameState, d: Decision, seat: string, t0: number): Promise<BotAction | null> {
+	async function searchMain(game: ServerGameState, d: Decision, seat: string, t0: number, sims = SIMS, isPending = false): Promise<BotAction | null> {
 		const root = await makeNode(net, game, seat, d, opt.valueNet);
 		// 분기 제한: 사전확률 상위 MAXC개만 후보
 		const allowed = (n: Node) => { const idx = n.priors.map((p, i) => [p, i] as const).sort((a, b) => b[0] - a[0]).slice(0, MAXC).map(x => x[1]); return new Set(idx); };
 		const allowCache = new Map<Node, Set<number>>();
-		for (let s = 0; s < SIMS; s++) {
+		for (let s = 0; s < sims; s++) {
 			if (opt.maxMs && s > 0 && Date.now() - t0 > opt.maxMs) break; // [실전] 시간 상한 — 그때까지의 방문 수로 결정
 			// [2026-10-22 조기 종료] 최종 선택 = 최다 방문. 1등과 2등의 방문 차가 남은 시뮬 수보다 크면 끝까지 돌려도 1등이 바뀌지 않는다
 			//   → 같은 수를 더 빨리 고른다(결과 동일, 시간만 절약). 뻔한 결정(압도적 후보·후보 소수)에서 크게 줄어든다.
 			if (opt.earlyStop !== false && s >= 16) {
 				let n1 = 0, n2 = 0;
 				for (let i = 0; i < root.N.length; i++) { if (root.child[i] === null) continue; const n = root.N[i]; if (n > n1) { n2 = n1; n1 = n; } else if (n > n2) n2 = n; }
-				if (n1 - n2 > SIMS - s) { st.earlyStops = (st.earlyStops ?? 0) + 1; break; }
+				if (n1 - n2 > sims - s) { st.earlyStops = (st.earlyStops ?? 0) + 1; break; }
 			}
 			st.sims++;
 			const path: [Node, number][] = [];
@@ -138,7 +174,9 @@ export function puctPolicy(net: Evaluator, st: PuctStats, opt: { sims?: number; 
 					const applied = await tryApply(node.state, seat, node.moves[best]);
 					if (!applied) { node.child[best] = null; st.illegal++; path.pop(); depth--; continue; }
 					if (opt.lite !== false && process.env.AI2_LITE !== '0') (applied as any).ai2SearchLite = true; // 탐색 안 상대 모델 간소화(bot.ts) — 복제로 자식에 이어짐
-					const nd = await advanceToOwnMain(applied, seat);
+					// 탐색 안에선 나 말고 전부 봇 좌석(리치·보류 자동 처리) — 실전 live.ts와 같은 조건. 대결에서 사람 대역 좌석이 있어도 막히지 않게.
+					applied.botPlayerIds = applied.turnOrder.filter(id => id !== seat);
+					const nd = await advanceToOwnMain(applied, seat, 2000, opt.opp);
 					const child = await makeNode(net, applied, seat, nd, opt.valueNet);
 					node.child[best] = child; st.expansions++;
 					leafValue = child.value; break;
@@ -155,7 +193,7 @@ export function puctPolicy(net: Evaluator, st: PuctStats, opt: { sims?: number; 
 			if (root.child[i] === null || root.child[i] === undefined) continue;
 			if (pick < 0 || root.N[i] > root.N[pick] || (root.N[i] === root.N[pick] && root.priors[i] > root.priors[pick])) pick = i;
 		}
-		if (pick >= 0 && opt.sampleUntilRound && (game.roundNumber ?? 1) <= opt.sampleUntilRound) {
+		if (pick >= 0 && !isPending && opt.sampleUntilRound && (game.roundNumber ?? 1) <= opt.sampleUntilRound) {
 			const tot = root.N.reduce((a, b, i) => a + (root.child[i] ? b : 0), 0);
 			let x = rnd() * tot;
 			for (let i = 0; i < root.moves.length; i++) { if (!root.child[i]) continue; x -= root.N[i]; if (x <= 0) { pick = i; break; } }
@@ -163,7 +201,8 @@ export function puctPolicy(net: Evaluator, st: PuctStats, opt: { sims?: number; 
 		// 루트 Q = 방문 가중 평균 가치(가치망 단독 예측보다 노이즈가 적은 가치 학습 목표)
 		const nSum = root.N.reduce((a, b) => a + b, 0), wSum = root.W.reduce((a, b) => a + b, 0);
 		const rootQ = nSum > 0 ? wSum / nSum : root.value;
-		if (pick >= 0 && opt.onSearch) opt.onSearch({ game, seat, moves: root.moves, visits: root.moves.map((_, i) => (root.child[i] ? root.N[i] : 0)), pick, rootQ, rootValue: root.value });
+		if (pick >= 0 && !isPending && opt.onSearch) opt.onSearch({ game, seat, moves: root.moves, visits: root.moves.map((_, i) => (root.child[i] ? root.N[i] : 0)), pick, rootQ, rootValue: root.value, priors: root.priors });
+		if (isPending) return pick < 0 ? null : root.moves[pick];
 		st.ms += Date.now() - t0;
 		if (pick < 0) return null;
 		const top = root.priors.indexOf(Math.max(...root.priors));
@@ -171,4 +210,4 @@ export function puctPolicy(net: Evaluator, st: PuctStats, opt: { sims?: number; 
 		return root.moves[pick];
 	}
 }
-const fedMemo = new Map<string, any>();
+export const fedMemo = new Map<string, any>();
